@@ -17,7 +17,7 @@ import { paused } from './Paused.ts';
 import { openFile } from './OpenFolder.ts';
 import { ReadButton } from './Voice.ts';
 import { horizontalScroller, ShellCommand } from './ShellCommand.ts';
-import { MarkdownView } from './Markdown.tsx';
+import { createMarkdownView, MarkdownView } from './Markdown.tsx';
 import { AnsweredQuestions, PermissionCard, QuestionCard, type RequestActions } from './Requests.tsx';
 import { todosOfCall, TodoRows, todoSummary } from './TodoPanel.tsx';
 
@@ -658,9 +658,17 @@ function Copyable({ text: source, css, active, onFork, readable = false }: { tex
           onClicked={onFork}
         />
       )}
-      <Gtk.Box orientation={Gtk.Orientation.VERTICAL}>
-        <With value={throttled(source, active)}>{(t: string) => MarkdownView({ text: t })}</With>
-      </Gtk.Box>
+      <Gtk.Box
+        orientation={Gtk.Orientation.VERTICAL}
+        $={(self: Gtk.Box) => {
+          // mise à jour en place : reconstruire le message entier à chaque rafraîchissement du
+          // streaming a un coût superlinéaire avec sa taille (#192)
+          const shown = throttled(source, active);
+          const view = createMarkdownView(shown.peek());
+          self.append(view.widget);
+          onCleanup(shown.subscribe(() => view.update(shown.peek())));
+        }}
+      />
       <Gtk.Button
         $type="overlay"
         iconName="edit-copy-symbolic"
@@ -742,9 +750,17 @@ function BlockView({ block, ctx }: { block: Block; ctx: FlowContext }): Gtk.Widg
       widget = (
         <Gtk.Overlay cssClasses={['copyable']}>
           <Gtk.Expander label={block.item(reasoningLabel)} cssClasses={['reasoning']}>
-            <Gtk.Box cssClasses={['dim-label']} marginTop={6} marginStart={18}>
-              <With value={throttled(text(block.item), ctx.active)}>{(t: string) => MarkdownView({ text: t })}</With>
-            </Gtk.Box>
+            <Gtk.Box
+              cssClasses={['dim-label']}
+              marginTop={6}
+              marginStart={18}
+              $={(self: Gtk.Box) => {
+                const shown = throttled(text(block.item), ctx.active);
+                const view = createMarkdownView(shown.peek());
+                self.append(view.widget);
+                onCleanup(shown.subscribe(() => view.update(shown.peek())));
+              }}
+            />
           </Gtk.Expander>
           <Gtk.Box $type="overlay" halign={Gtk.Align.END} valign={Gtk.Align.START}>
             {ReadButton(() => text(block.item).peek(), 'Lire la réflexion à voix haute', ['flat', 'circular', 'copy-button'])}

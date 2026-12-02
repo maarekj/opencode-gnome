@@ -115,6 +115,9 @@ export function MarkupLabel({ markup, css = [], hexpand = false }: { markup: str
   );
 }
 
+/** Longueur maximale d'une ligne logique dans un TextView (#192). */
+const MAX_LINE = 4000;
+
 const COLUMN_SPACING = 18;
 const TABLE_PADDING = 24; // .md-table : 12 px à gauche et à droite
 
@@ -433,36 +436,91 @@ function relayout(view: Gtk.TextView): void {
 }
 
 /**
- * Markdown rendu dans des Gtk.TextView non éditables : la sélection s'étend librement sur
- * les paragraphes, titres, listes et code. Les tableaux sont des widgets entre deux zones de texte.
+ * Attache le buffer rempli une fois la vue parentée : dans GTK4, parenter un GtkTextView dont le
+ * buffer est déjà rempli a un coût superlinéaire avec la taille du texte (10 K car. ≈ 70 ms,
+ * 95 K ≈ 2,6 s), alors que remplir le buffer d'une vue déjà parentée est immédiat (#192).
  */
-export function MarkdownView({ text }: { text: string }): Gtk.Widget {
-  const holder = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, hexpand: true });
-  let child: Gtk.Widget | null = null;
-  const build = (): void => {
-    if (child !== null) holder.remove(child);
-    child = renderMarkdown(text, markdownStyle.peek());
-    holder.append(child);
-  };
-  build();
-  // préférences d'apparence changées : reconstruit
-  onCleanup(markdownStyle.subscribe(build));
-  onCleanup(themeRev.subscribe(build));
-  return holder;
+function attachWhenRooted(view: Gtk.TextView, buffer: Gtk.TextBuffer): void {
+  if (view.get_root() !== null) {
+    view.set_buffer(buffer);
+    return;
+  }
+  const id = view.connect('notify::root', () => {
+    if (view.get_root() === null) return;
+    view.disconnect(id);
+    // en idle : pendant l'append du parent, le coût superlinéaire s'applique encore ;
+    // juste après, l'attache est immédiate (validation paresseuse du TextView)
+    GLib.idle_add(GLib.PRIORITY_HIGH_IDLE, () => {
+      if (view.get_root() !== null) view.set_buffer(buffer);
+      return GLib.SOURCE_REMOVE;
+    });
+  });
 }
 
-function renderMarkdown(text: string, st: MarkdownStyle): Gtk.Widget {
+  /**
+ * Coupe les lignes démesurées insérées depuis `from` : la mise en page Pango d'une seule ligne
+ * logique est superlinéaire (95 K car. ≈ 1,5 s à chaque validation, #192). La coupe se fait à un
+ * espace (remplacé par le saut de ligne), visuellement identique à l'enveloppe des mots.
+ */
+function breakLongLines(buffer: Gtk.TextBuffer, from: number): void {
+  const cuts: number[] = [];
+  for (let iter = buffer.get_iter_at_offset(from); ; ) {
+    const lineStart = iter.get_offset();
+    const end = iter.copy();
+    if (!end.ends_line()) end.forward_to_line_end();
+    for (let cut = lineStart + MAX_LINE; cut < end.get_offset(); cut += MAX_LINE) cuts.push(cut);
+    iter = end;
+    if (!iter.forward_line() || iter.is_end()) break;
+  }
+  // en ordre décroissant : les coupes ne décalent pas les offsets des précédentes
+  for (const cut of cuts.toReversed()) {
+    let at = buffer.get_iter_at_offset(cut);
+    for (let back = 0; back < 200 && at.get_char() !== ' ' && at.get_offset() > from; back += 1) at.backward_char();
+    if (at.get_char() === ' ') {
+      const next = at.copy();
+      next.forward_char();
+      const offset = at.get_offset();
+      buffer.delete(at, next);
+      at = buffer.get_iter_at_offset(offset);
+    }
+    buffer.insert(at, '\n', -1);
+  }
+}
+
+/** Zone de texte d'un rendu : vue, buffer réel (cf. attachWhenRooted) et étiquettes nommées. */
+interface Segment {
+  readonly view: Gtk.TextView;
+  readonly buffer: Gtk.TextBuffer;
+  readonly t: ReturnType<typeof tags>;
+}
+
+/** Bloc rendu : signature (pour l'incrémental), tableau à part, ou position dans un segment. */
+interface RenderedBlock {
+  readonly sig: string;
+  readonly table: Gtk.Widget | null;
+  readonly seg: Segment | null;
+  /** offset du début du bloc dans le buffer, séparateur « \n » compris */
+  readonly offset: number;
+}
+
+/**
+ * Rendu incrémental dans `segments` : `update(texte)` conserve les blocs déjà rendus et ne
+ * retranche / ré-insère que ceux qui changent — en streaming, seule la fin du message. Reconstruire
+ * le message entier à chaque rafraîchissement a un coût superlinéaire (validation du TextView, #192).
+ */
+function createRenderer(segments: Gtk.Box, st: MarkdownStyle): { update: (text: string) => void } {
   const p = palette(st.colors);
   const family = familyOf(st.font);
-  const blocks = parseMarkdown(text);
+  const rendered: RenderedBlock[] = [];
   // un message sans tableau : un seul TextView (sélection libre sur tout le message)
-  const segments = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, hexpand: true });
-  let current: { view: Gtk.TextView; buffer: Gtk.TextBuffer; t: ReturnType<typeof tags> } | null = null;
-  const textView = (): NonNullable<typeof current> => {
+  let current: Segment | null = null;
+
+  const segment = (): Segment => {
     if (current !== null) return current;
+    // buffer rempli hors de la vue, attaché une fois la vue parentée (#192)
     const buffer = new Gtk.TextBuffer();
     const view = new Gtk.TextView({
-      buffer,
+      buffer: new Gtk.TextBuffer(),
       editable: false,
       cursorVisible: false,
       wrapMode: Gtk.WrapMode.WORD_CHAR,
@@ -472,19 +530,21 @@ function renderMarkdown(text: string, st: MarkdownStyle): Gtk.Widget {
     });
     enableLinks(view);
     fixHeight(view);
+    attachWhenRooted(view, buffer);
     segments.append(view);
     const t = tags(buffer, st, p);
     // police de tout le texte (le code reste à chasse fixe : son étiquette est prioritaire)
     if (family !== null) {
       const base = new Gtk.TextTag({ family });
       buffer.get_tag_table().add(base);
+      base.set_priority(0);
       baseTags.set(buffer, base);
     }
     current = { view, buffer, t };
     return current;
   };
 
-  blocks.forEach((b, i) => {
+  const appendBlock = (b: Block, sig: string, nextIsItem: boolean): void => {
     // les tableaux sont des widgets à part, entre deux zones de texte
     if (b.kind === 'table') {
       const table = Table({ header: b.header, rows: b.rows });
@@ -493,12 +553,15 @@ function renderMarkdown(text: string, st: MarkdownStyle): Gtk.Widget {
       table.marginBottom = 14;
       segments.append(table);
       fitTable(table);
+      rendered.push({ sig, table, seg: null, offset: 0 });
       current = null;
       return;
     }
-    const { buffer, t } = textView();
+    const seg = segment();
+    const { buffer, t } = seg;
+    const offset = buffer.get_char_count();
     // séparateur avec le bloc précédent de la même zone de texte
-    if (buffer.get_char_count() > 0) buffer.insert(buffer.get_end_iter(), '\n', -1);
+    if (offset > 0) buffer.insert(buffer.get_end_iter(), '\n', -1);
     const start = buffer.get_char_count();
     switch (b.kind) {
       case 'paragraph':
@@ -516,7 +579,7 @@ function renderMarkdown(text: string, st: MarkdownStyle): Gtk.Widget {
         insertMarkup(buffer, `<span foreground="${p.bullet}">${b.bullet}</span>  ${b.markup}`, p);
         tagFrom(buffer, itemTag, start);
         // espacement réduit entre éléments d'une même liste
-        tagFrom(buffer, blocks[i + 1]?.kind === 'item' ? t.item : t.para, start);
+        tagFrom(buffer, nextIsItem ? t.item : t.para, start);
         break;
       }
       case 'quote':
@@ -538,17 +601,85 @@ function renderMarkdown(text: string, st: MarkdownStyle): Gtk.Widget {
       default:
         assertNever(b);
     }
-  });
-  // police choisie : appliquée à tout le texte de chaque zone (sous les autres étiquettes)
-  for (let w = segments.get_first_child(); w !== null; w = w.get_next_sibling()) {
-    if (!(w instanceof Gtk.TextView)) continue;
-    const base = baseTags.get(w.buffer);
-    if (base !== undefined) {
-      base.set_priority(0);
-      w.buffer.apply_tag(base, w.buffer.get_start_iter(), w.buffer.get_end_iter());
+    breakLongLines(buffer, start);
+    // police choisie : sous les autres étiquettes (priorité 0), sur ce qui vient d'être inséré
+    const base = baseTags.get(buffer);
+    if (base !== undefined) buffer.apply_tag(base, buffer.get_iter_at_offset(offset), buffer.get_end_iter());
+    rendered.push({ sig, table: null, seg, offset });
+  };
+
+  /** Retire les blocs rendus à partir de `k` (buffers tronqués, tableaux et segments retirés). */
+  const truncate = (k: number): void => {
+    const first = rendered[k];
+    if (first === undefined) return;
+    const kept = new Set(rendered.slice(0, k).map((r) => r.seg));
+    const removed = new Set<Segment>();
+    for (const r of rendered.slice(k)) {
+      if (r.table !== null) segments.remove(r.table);
+      else if (r.seg !== null && !kept.has(r.seg) && !removed.has(r.seg)) {
+        removed.add(r.seg);
+        segments.remove(r.seg.view);
+      }
     }
-  }
-  return segments;
+    // segment partagé avec les blocs conservés (contiguïté : seul celui du bloc `k`) : tronqué
+    if (first.seg !== null && kept.has(first.seg)) {
+      const b = first.seg.buffer;
+      b.delete(b.get_iter_at_offset(first.offset), b.get_end_iter());
+    }
+    rendered.length = k;
+    const last = rendered[k - 1];
+    current = last === undefined ? null : last.seg;
+  };
+
+  const update = (text: string): void => {
+    const blocks = parseMarkdown(text);
+    // la signature inclut « élément suivi d'un autre » : l'espacement des listes en dépend
+    const sigs = blocks.map((b, i) => `${blocks[i + 1]?.kind === 'item' ? 'i|' : ''}${JSON.stringify(b)}`);
+    let k = 0;
+    while (k < rendered.length && k < blocks.length && rendered[k]?.sig === sigs[k]) k += 1;
+    if (k === rendered.length && k === blocks.length) return;
+    truncate(k);
+    for (let i = k; i < blocks.length; i += 1) {
+      const b = blocks[i];
+      if (b !== undefined) appendBlock(b, sigs[i] ?? '', blocks[i + 1]?.kind === 'item');
+    }
+  };
+
+  return { update };
+}
+
+/** Vue markdown mise à jour en place (streaming) : cf. createRenderer. */
+export function createMarkdownView(initial: string): { widget: Gtk.Widget; update: (text: string) => void } {
+  const holder = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, hexpand: true });
+  let child: Gtk.Box | null = null;
+  let renderer: { update: (text: string) => void } | null = null;
+  let text = initial;
+  const build = (): void => {
+    if (child !== null) holder.remove(child);
+    child = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, hexpand: true });
+    renderer = createRenderer(child, markdownStyle.peek());
+    renderer.update(text);
+    holder.append(child);
+  };
+  build();
+  // préférences d'apparence changées : reconstruit
+  onCleanup(markdownStyle.subscribe(build));
+  onCleanup(themeRev.subscribe(build));
+  return {
+    widget: holder,
+    update: (next) => {
+      text = next;
+      renderer?.update(next);
+    },
+  };
+}
+
+/**
+ * Markdown rendu dans des Gtk.TextView non éditables : la sélection s'étend librement sur
+ * les paragraphes, titres, listes et code. Les tableaux sont des widgets entre deux zones de texte.
+ */
+export function MarkdownView({ text }: { text: string }): Gtk.Widget {
+  return createMarkdownView(text).widget;
 }
 
 /** Étiquette de police de chaque zone de texte. */
