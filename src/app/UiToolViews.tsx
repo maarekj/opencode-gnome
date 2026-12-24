@@ -1,6 +1,8 @@
 // Rendu natif des outils « ui » du plugin opencode-gnome-ui (#193, esprit MCP Apps) :
 // ui_chart (barres, lignes, camembert, dessin Cairo) et ui_table (tableau), affichés dans la
 // conversation à la place de la ligne d'outil générique. Entrée invalide : rendu générique.
+import Adw from 'gi://Adw?version=1';
+import Gdk from 'gi://Gdk?version=4.0';
 import type cairo from 'cairo';
 import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
@@ -39,6 +41,8 @@ const fmt = (v: number): string => v.toLocaleString('fr-FR', { maximumFractionDi
 
 const HEIGHT = 200;
 const PAD = { top: 8, bottom: 8, side: 10 };
+/** hauteur de la bande des étiquettes de l'axe X (barres, lignes) */
+const XLABELS = 22;
 
 /** Graduations « rondes » de l'axe des valeurs : pas en 1, 2 ou 5 × 10^k, zéro inclus. */
 function ticks(vmin: number, vmax: number): number[] {
@@ -51,13 +55,13 @@ function ticks(vmin: number, vmax: number): number[] {
   return out;
 }
 
-/** Texte dessiné avec la police du widget (graduations de l'axe). */
-function drawText(widget: Gtk.Widget, cr: cairo.Context, text: string, x: number, y: number, align: 'right' | 'left'): void {
+/** Texte dessiné avec la police du widget (graduations, étiquettes de l'axe X). */
+function drawText(widget: Gtk.Widget, cr: cairo.Context, text: string, x: number, y: number, align: 'right' | 'left' | 'center'): void {
   const layout = widget.create_pango_layout(text);
   const [w, h] = layout.get_pixel_size();
   const c = widget.get_color();
   cr.setSourceRGBA(c.red, c.green, c.blue, 0.65);
-  cr.moveTo(align === 'right' ? x - w : x, y - h / 2);
+  cr.moveTo(align === 'right' ? x - w : align === 'center' ? x - w / 2 : x, y - h / 2);
   PangoCairo.show_layout(cr, layout);
 }
 
@@ -77,10 +81,10 @@ function axisWidth(widget: Gtk.Widget, d: ChartData): number {
 }
 
 /** Barres ou lignes : les points sont au centre de chaque groupe (alignés sur les étiquettes). */
-function drawBarsOrLines(widget: Gtk.Widget, cr: cairo.Context, width: number, height: number, d: ChartData, left: number, hovered: number | null = null): void {
+function drawBarsOrLines(widget: Gtk.Widget, cr: cairo.Context, width: number, height: number, d: ChartData, left: number, hovered: number | null = null, labelMaxW = 0): void {
   const { vmin, vmax, span } = bounds(d);
   const w = width - left - PAD.side;
-  const h = height - PAD.top - PAD.bottom;
+  const h = height - PAD.top - PAD.bottom - XLABELS;
   const n = Math.max(1, d.labels.length);
   const group = w / n;
   const yOf = (v: number): number => PAD.top + h - ((v - vmin) / span) * h;
@@ -91,6 +95,12 @@ function drawBarsOrLines(widget: Gtk.Widget, cr: cairo.Context, width: number, h
     cr.rectangle(left + hovered * group, PAD.top, group, h);
     cr.fill();
   }
+  // étiquettes de l'axe X : une sur N pour que ça tienne (toutes au survol via l'étiquette)
+  const step = Math.max(1, Math.ceil(((labelMaxW + 12) * n) / Math.max(1, w)));
+  d.labels.forEach((label, i) => {
+    if (i % step !== 0) return;
+    drawText(widget, cr, label, left + i * group + group / 2, height - PAD.bottom - XLABELS / 2 + 4, 'center');
+  });
   // grille et graduations de l'axe des valeurs
   for (const t of ticks(vmin, vmax)) {
     cr.setSourceRGBA(fg.red, fg.green, fg.blue, t === 0 ? 0.3 : 0.1);
@@ -242,16 +252,14 @@ function chartText(d: ChartData): string {
   return [d.title === undefined || d.title === '' ? `Graphique (${d.kind})` : d.title, ...lines].join('\n');
 }
 
-function chartWidget(d: ChartData): Gtk.Widget {
-  const box = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 6, cssClasses: ['card', 'ui-chart'], marginTop: 6 });
-  if (d.title !== undefined && d.title !== '') box.append(new Gtk.Label({ label: d.title, cssClasses: ['heading'], marginTop: 10 }));
-  /** dessin (graphique, axe, légende) ou texte copiable, au choix du bouton */
-  const stack = new Gtk.Stack({ transitionType: Gtk.StackTransitionType.CROSSFADE });
+/** Dessin du graphique (survol compris) et légende ; `expand` : prend toute la place (modale). */
+function chartBody(d: ChartData, expand = false): Gtk.Widget {
   const chart = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 6 });
-  const area = new Gtk.DrawingArea({ hexpand: true, heightRequest: HEIGHT, accessibleRole: Gtk.AccessibleRole.IMG });
+  const area = new Gtk.DrawingArea({ hexpand: true, ...(expand ? { vexpand: true } : { heightRequest: HEIGHT }), accessibleRole: Gtk.AccessibleRole.IMG });
   area.update_property([Gtk.AccessibleProperty.LABEL], [chartSummary(d)]);
-  // largeur des graduations : calculée au premier dessin (police du thème connue)
+  // largeurs (graduations, plus longue étiquette X) : calculées au premier dessin (police du thème)
   let left = PAD.side;
+  let labelMaxW = -1;
   /** position du curseur dans le dessin (null : pas de survol) */
   let hover: { x: number; y: number } | null = null;
   area.set_draw_func((_a, cr, width, height) => {
@@ -267,11 +275,11 @@ function chartWidget(d: ChartData): Gtk.Widget {
       return;
     }
     left = PAD.side + axisWidth(area, d);
-    axis.marginStart = left;
+    if (labelMaxW < 0) labelMaxW = Math.max(0, ...d.labels.map((l) => area.create_pango_layout(l).get_pixel_size()[0]));
     const n = Math.max(1, d.labels.length);
     const w = width - left - PAD.side;
     const i = hover === null || hover.x < left || hover.x > left + w || w <= 0 ? null : Math.min(n - 1, Math.max(0, Math.floor(((hover.x - left) / w) * n)));
-    drawBarsOrLines(area, cr, width, height, d, left, i);
+    drawBarsOrLines(area, cr, width, height, d, left, i, labelMaxW);
     if (hover !== null && i !== null) drawHoverLabel(area, cr, groupHoverLines(d, i), hover.x, hover.y, width);
   });
   // survol : étiquette immédiate (pas le délai des infobulles GTK) et groupe mis en évidence
@@ -286,12 +294,6 @@ function chartWidget(d: ChartData): Gtk.Widget {
   });
   area.add_controller(motion);
   chart.append(area);
-  // étiquettes de l'axe : de vrais labels, homogènes comme les groupes du dessin
-  const axis = new Gtk.Box({ homogeneous: true, marginStart: PAD.side, marginEnd: PAD.side });
-  if (d.kind !== 'pie' && d.labels.length > 0) {
-    for (const label of d.labels) axis.append(new Gtk.Label({ label, ellipsize: Pango.EllipsizeMode.END, tooltipText: label, cssClasses: ['caption', 'dim-label'] }));
-    chart.append(axis);
-  }
   const values = d.series[0]?.values ?? [];
   const total = values.reduce((a, b) => a + (Number.isFinite(b) && b > 0 ? b : 0), 0);
   const entries =
@@ -303,25 +305,66 @@ function chartWidget(d: ChartData): Gtk.Widget {
         })
       : d.series.flatMap((s, index) => (s.name === undefined || s.name === '' ? [] : [{ name: s.name, index }]));
   if (entries.length > 0) chart.append(legend(entries));
-  stack.add_named(chart, 'chart');
+  return chart;
+}
+
+/** Le graphique dans une fenêtre redimensionnable (bouton « Agrandir ») ; Échap ferme. */
+function openChartDialog(parent: Gtk.Widget, d: ChartData): void {
+  const root = parent.get_root();
+  const app = root instanceof Gtk.Window ? root.application : null;
+  const win = new Adw.Window({
+    title: d.title === undefined || d.title === '' ? 'Graphique' : d.title,
+    defaultWidth: 1100,
+    defaultHeight: 700,
+    ...(app === null ? {} : { application: app }),
+  });
+  const view = new Adw.ToolbarView();
+  view.add_top_bar(new Adw.HeaderBar());
+  const body = chartBody(d, true);
+  body.marginStart = 12;
+  body.marginEnd = 12;
+  body.marginBottom = 12;
+  view.content = body;
+  win.content = view;
+  const keys = new Gtk.EventControllerKey();
+  keys.connect('key-pressed', (_c: Gtk.EventControllerKey, keyval: number) => {
+    if (keyval !== Gdk.KEY_Escape) return false;
+    win.close();
+    return true;
+  });
+  win.add_controller(keys);
+  win.present();
+}
+
+function chartWidget(d: ChartData): Gtk.Widget {
+  const box = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 6, cssClasses: ['card', 'ui-chart'], marginTop: 6 });
+  if (d.title !== undefined && d.title !== '') box.append(new Gtk.Label({ label: d.title, cssClasses: ['heading'], marginTop: 10 }));
+  /** dessin (graphique, légende) ou texte copiable, au choix du bouton ; non homogène : la carte
+   * suit la hauteur de la vue affichée (pas celle du grand rendu texte caché, #194) */
+  const stack = new Gtk.Stack({ transitionType: Gtk.StackTransitionType.CROSSFADE, vhomogeneous: false });
+  stack.add_named(chartBody(d), 'chart');
   stack.add_named(
     new Gtk.Label({ label: chartText(d), xalign: 0, selectable: true, wrap: true, wrapMode: Pango.WrapMode.WORD_CHAR, marginStart: 12, marginEnd: 12, cssClasses: ['monospace'] }),
     'text',
   );
   box.append(stack);
+  const buttons = new Gtk.Box({ halign: Gtk.Align.END, spacing: 2, marginEnd: 6, marginBottom: 6 });
+  // agrandir dans une modale
+  const enlarge = new Gtk.Button({ iconName: 'view-fullscreen-symbolic', tooltipText: 'Agrandir le graphique', cssClasses: ['flat', 'circular', 'dim-label'] });
+  enlarge.connect('clicked', () => openChartDialog(box, d));
+  buttons.append(enlarge);
   // bascule dessin / texte (copier-coller des valeurs)
   const toggle = new Gtk.ToggleButton({
     iconName: 'text-x-generic-symbolic',
     tooltipText: 'Afficher les valeurs en texte (copiable)',
-    halign: Gtk.Align.END,
-    marginEnd: 6,
-    marginBottom: 6,
     cssClasses: ['flat', 'circular', 'dim-label'],
   });
   toggle.connect('toggled', () => {
     stack.visibleChildName = toggle.active ? 'text' : 'chart';
+    enlarge.visible = !toggle.active;
   });
-  box.append(toggle);
+  buttons.append(toggle);
+  box.append(buttons);
   return box;
 }
 

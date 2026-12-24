@@ -1,5 +1,7 @@
 """Outils d'affichage du plugin ui (#193) : graphique et tableau rendus nativement."""
 
+from conftest import wait_until
+
 DIR = '/tmp/opencode-fake/ui'
 
 CHART = {
@@ -70,3 +72,14 @@ def test_outils_ui_visibles_meme_outils_masques(run_app):
     _, app = run_app(ui_scenario(), '--session', 'ses_ui', settings={'showTools': False})
     app.find('label', 'Ventes trimestrielles')
     app.find('label', 'Libre')
+
+
+def test_agrandir_le_graphique(run_app):
+    """#194 : le bouton « Agrandir » ouvre le graphique dans une modale ; la carte reste compacte."""
+    _, app = run_app(ui_scenario(), '--session', 'ses_ui')
+    app.find('label', 'Ventes trimestrielles')
+    app.all('button', 'Agrandir le graphique')[0].doActionNamed('click')
+    # la modale contient son propre dessin accessible (2 au total avec celui de la carte)
+    wait_until(lambda: len(app.all('image', contains='T1 : 10 / 11')) >= 2, 5, 'graphique agrandi')
+    app.key('Escape')
+    wait_until(lambda: len(app.all('image', contains='T1 : 10 / 11')) == 1, 5, 'modale fermée')
