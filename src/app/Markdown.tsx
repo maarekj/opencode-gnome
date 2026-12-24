@@ -7,7 +7,8 @@ import Pango from 'gi://Pango';
 import { createState, onCleanup } from 'gnim';
 import { parseMarkdown, stripMarkup, type Block } from '../shared/markdown.ts';
 import { DEFAULT_MARKDOWN_STYLE, type MarkdownStyle } from '../shared/settings.ts';
-import { intercepted } from '../shared/sandbox.ts';
+import { findUrls } from '../shared/links.ts';
+import { openUrl } from './Links.ts';
 
 // ---------------------------------------------------------------- style (préférences)
 
@@ -205,7 +206,7 @@ export function Table({ header, rows }: { header: string[]; rows: string[][] }):
       const label = new Gtk.Label({ wrap: true, wrapMode: Pango.WrapMode.WORD_CHAR, xalign: 0, valign: Gtk.Align.START, selectable: true });
       // liens des cellules : même ouverture que ceux du texte (journalisés en test : #96)
       label.connect('activate-link', (_l: Gtk.Label, uri: string) => {
-        openLink(label, uri);
+        openUrl(label, uri);
         return true;
       });
       const cell = row[x] ?? '';
@@ -302,21 +303,25 @@ const ttAsSpan = (markup: string, p: Palette): string =>
     .replaceAll('</tt>', '</span>');
 
 
-/** Lien (TextTag) -> URL, pour les clics. */
-const linkUrls = new WeakMap<Gtk.TextTag, string>();
+/**
+ * Nom d'une étiquette de lien : ce préfixe puis l'URL. L'URL est portée par l'objet GTK, pas par une
+ * WeakMap : gjs libère l'objet JS d'une étiquette que plus rien ne référence, et le lien, toujours
+ * souligné, ne répondait plus au clic après un passage du ramasse-miettes (#195).
+ */
+const LINK_TAG = 'link:';
 
 /** Décode les entités échappées par le parseur (`&amp;`…) dans une URL. */
 const unescapeUrl = (u: string): string =>
   u.replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
 
 /** URL du lien sous la position (x, y) de la vue, s'il y en a un. */
-function linkAt(view: Gtk.TextView, x: number, y: number): string | null {
+export function linkAt(view: Gtk.TextView, x: number, y: number): string | null {
   const [bx, by] = view.window_to_buffer_coords(Gtk.TextWindowType.WIDGET, Math.round(x), Math.round(y));
   const [found, iter] = view.get_iter_at_location(bx, by);
   if (!found) return null;
   for (const tag of iter.get_tags()) {
-    const url = linkUrls.get(tag);
-    if (url !== undefined) return url;
+    const name: string | null = tag.name;
+    if (name !== null && name.startsWith(LINK_TAG)) return name.slice(LINK_TAG.length);
   }
   return null;
 }
@@ -338,22 +343,9 @@ function enableLinks(view: Gtk.TextView): void {
     if (n !== 1 || view.buffer.get_has_selection()) return;
     const url = linkAt(view, x, y);
     if (url === null) return;
-    openLink(view, url);
+    openUrl(view, url);
   });
   view.add_controller(click);
-}
-
-/** Liens « ouverts » en bac à sable (captures et tests). */
-export const testLinks: string[] = [];
-
-/** Ouvre un lien ; en test, il est journalisé au lieu d'ouvrir le navigateur. */
-function openLink(from: Gtk.Widget, url: string): void {
-  if (intercepted('LIEN', url)) {
-    testLinks.push(url);
-    return;
-  }
-  const root = from.get_root();
-  new Gtk.UriLauncher({ uri: url }).launch(root instanceof Gtk.Window ? root : null, null, null);
 }
 
 function tags(buffer: Gtk.TextBuffer, st: MarkdownStyle, p: Palette): Record<'para' | 'h1' | 'h2' | 'h3' | 'item' | 'quote' | 'code' | 'codeEnd' | 'rule', Gtk.TextTag> {
@@ -383,6 +375,35 @@ function tags(buffer: Gtk.TextBuffer, st: MarkdownStyle, p: Palette): Record<'pa
     codeEnd: tag('codeEnd', { pixelsBelowLines: Math.round(gap * 1.25) }),
     rule: tag('rule', { foreground: '#9a9996', pixelsBelowLines: gap, justification: Gtk.Justification.CENTER }),
   };
+}
+
+/** Fait un lien vers `url` du texte entre deux offsets (étiquette réutilisée pour une même URL du buffer). */
+function tagLink(buffer: Gtk.TextBuffer, url: string, start: number, end: number): void {
+  const table = buffer.get_tag_table();
+  let tag = table.lookup(LINK_TAG + url);
+  if (tag === null) {
+    tag = new Gtk.TextTag({ name: LINK_TAG + url, underline: Pango.Underline.SINGLE, foreground: '#3584e4' });
+    table.add(tag);
+  }
+  // au-dessus des couleurs insérées depuis (code en ligne)
+  tag.set_priority(table.get_size() - 1);
+  buffer.apply_tag(tag, buffer.get_iter_at_offset(start), buffer.get_iter_at_offset(end));
+}
+
+/** Liens sur les URL complètes de `text`, inséré tel quel à `offset` (bloc de code). */
+function linkPlainText(buffer: Gtk.TextBuffer, text: string, offset: number): void {
+  // offsets du buffer en caractères Unicode, ceux de JavaScript en unités UTF-16
+  let at = 0;
+  let chars = offset;
+  const advance = (to: number): number => {
+    chars += Array.from(text.slice(at, to)).length;
+    at = to;
+    return chars;
+  };
+  for (const u of findUrls(text)) {
+    const start = advance(u.start);
+    tagLink(buffer, u.url, start, advance(u.end));
+  }
 }
 
 /** Repères de début / fin de lien, insérés dans le texte puis retirés (cf. insertMarkup). */
@@ -418,10 +439,7 @@ function insertMarkup(buffer: Gtk.TextBuffer, markup: string, p: Palette): void 
     if (!closed || closeStart === null || closeEnd === null) break;
     const linkEnd = closeStart.get_offset();
     buffer.delete(closeStart, closeEnd);
-    const tag = new Gtk.TextTag({ underline: Pango.Underline.SINGLE, foreground: '#3584e4' });
-    buffer.get_tag_table().add(tag);
-    linkUrls.set(tag, url);
-    buffer.apply_tag(tag, buffer.get_iter_at_offset(linkStart), buffer.get_iter_at_offset(linkEnd));
+    tagLink(buffer, url, linkStart, linkEnd);
     from = buffer.get_iter_at_offset(linkEnd);
   }
 }
@@ -596,6 +614,7 @@ function createRenderer(segments: Gtk.Box, st: MarkdownStyle): { update: (text: 
       case 'code': {
         buffer.insert(buffer.get_end_iter(), b.text, -1);
         tagFrom(buffer, t.code, start);
+        linkPlainText(buffer, b.text, start);
         const lastLine = buffer.get_end_iter();
         lastLine.set_line_offset(0);
         buffer.apply_tag(t.codeEnd, lastLine, buffer.get_end_iter());

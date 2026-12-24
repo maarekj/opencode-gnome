@@ -17,6 +17,7 @@ import { paused } from './Paused.ts';
 import { openFile } from './OpenFolder.ts';
 import { ReadButton } from './Voice.ts';
 import { horizontalScroller, ShellCommand } from './ShellCommand.ts';
+import { linkedLabel } from './Links.ts';
 import { createMarkdownView, MarkdownView } from './Markdown.tsx';
 import { AnsweredQuestions, PermissionCard, QuestionCard, type RequestActions } from './Requests.tsx';
 import { todosOfCall, TodoRows, todoSummary } from './TodoPanel.tsx';
@@ -143,17 +144,8 @@ function toolSummary(t: ToolCall): string {
   return lines.length > 1 ? `${lines[0] ?? ''} …` : full;
 }
 
-function Code({ text, css = [] }: { text: string; css?: string[] }): JSX.Element {
-  return (
-    <Gtk.Label
-      label={text}
-      xalign={0}
-      selectable
-      wrap
-      wrapMode={Pango.WrapMode.CHAR}
-      cssClasses={['monospace', 'tool-output', ...css]}
-    />
-  );
+function Code({ text, css = [] }: { text: string; css?: string[] }): Gtk.Widget {
+  return linkedLabel(text, { wrap: true, wrapMode: Pango.WrapMode.CHAR, cssClasses: ['monospace', 'tool-output', ...css] });
 }
 
 function StatusIcon({ status }: { status: string }): JSX.Element {
@@ -173,7 +165,7 @@ function StatusIcon({ status }: { status: string }): JSX.Element {
  * dans un défilement horizontal (même présentation que la commande structurée).
  */
 function ScrolledOutput(text: string, css: string[]): Gtk.Widget {
-  const label = new Gtk.Label({ label: text, xalign: 0, selectable: true, cssClasses: ['monospace', 'tool-output-text', ...css] });
+  const label = linkedLabel(text, { cssClasses: ['monospace', 'tool-output-text', ...css] });
   const box = new Gtk.Box({ cssClasses: ['tool-output'] });
   box.append(horizontalScroller(label));
   return box;
@@ -312,7 +304,7 @@ function ReadToolLine({ tool: p, info, open }: { tool: ToolCall; info: ReadInfo;
     if (built) return;
     built = true;
     const text = info.text === '' ? p.output : info.text;
-    body.append(new Gtk.Label({ label: truncate(text), xalign: 0, selectable: true, wrap: true, wrapMode: Pango.WrapMode.CHAR, cssClasses: ['monospace', 'tool-output'] }));
+    body.append(Code({ text: truncate(text) }));
   };
   if (open.value) build();
   return (

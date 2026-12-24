@@ -7,6 +7,7 @@ import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
 import { esc } from '../shared/format.ts';
+import { linkedLabel, linkedMarkup, openUrl } from './Links.ts';
 import { abbreviate, isLong, parseShell, type Step, type Word, type WordKind } from '../shared/shell.ts';
 
 const hex = (v: number): string => Math.round(v * 255).toString(16).padStart(2, '0');
@@ -34,7 +35,7 @@ const STYLE: Readonly<Record<WordKind, (t: string, color: string) => string>> = 
   word: (t) => t,
 };
 
-const wordMarkup = (w: Word, text: string, color: string): string => STYLE[w.kind](esc(text), color);
+const wordMarkup = (w: Word, text: string, color: string): string => STYLE[w.kind](linkedMarkup(text), color);
 
 /** Ligne d'une étape : mots longs repliés en lien « … », dépliés par un clic (et repliables). */
 function stepLabel(step: Step, color: string): Gtk.Label {
@@ -53,7 +54,10 @@ function stepLabel(step: Step, color: string): Gtk.Label {
   };
   label.connect('activate-link', (_l: Gtk.Label, uri: string) => {
     const m = /^(un)?fold:(\d+)$/u.exec(uri);
-    if (m === null) return false;
+    if (m === null) {
+      openUrl(label, uri);
+      return true;
+    }
     const i = Number(m[2]);
     if (m[1] === undefined) open.delete(i);
     else open.add(i);
@@ -116,7 +120,7 @@ export function ShellCommand(command: string): Gtk.Widget | null {
     row.append(stepLabel(step, color));
     structured.append(row);
   }
-  const raw = new Gtk.Label({ label: `$ ${command}`, xalign: 0, hexpand: true, selectable: true, wrap: true, wrapMode: Pango.WrapMode.CHAR, cssClasses: ['monospace'] });
+  const raw = linkedLabel(`$ ${command}`, { hexpand: true, wrap: true, wrapMode: Pango.WrapMode.CHAR, cssClasses: ['monospace'] });
   const stack = new Gtk.Stack({ hhomogeneous: false, vhomogeneous: false, interpolateSize: true });
   // lignes longues : défilement horizontal, la hauteur suit le contenu (pas de défilement vertical)
   const scroller = horizontalScroller(structured);

@@ -3,7 +3,8 @@
 import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk?version=4.0';
 import { createRoot } from 'gnim';
-import { MarkdownView, testLinks } from '../src/app/Markdown.tsx';
+import { testLinks } from '../src/app/Links.ts';
+import { MarkdownView } from '../src/app/Markdown.tsx';
 
 Gtk.init();
 GLib.setenv('OPENCODE_GNOME_TEST_LINKS', '1', true);

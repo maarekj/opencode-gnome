@@ -7,6 +7,7 @@ import { esc } from '../shared/format.ts';
 import type { ToolCall } from '../shared/conversation.ts';
 import type { FormAnswer, FormField, FormV2, PermissionV2 } from '../shared/v2/schemas.ts';
 import { openUri } from './OpenFolder.ts';
+import { linkedLabel } from './Links.ts';
 import { ShellCommand } from './ShellCommand.ts';
 
 /** Réponses : résolues à false en cas d'échec (erreur déjà affichée). */
@@ -62,7 +63,7 @@ export function PermissionCard({ request, actions, command: callCommand }: { req
         <Gtk.Label useMarkup label={`Autoriser <b>${esc(request.action)}</b> ?`} xalign={0} hexpand />
       </Gtk.Box>
       {request.message === undefined || request.message === '' ? null : <Gtk.Label label={request.message} xalign={0} wrap cssClasses={['dim-label']} />}
-      {shell ?? (detail === '' ? null : <Gtk.Label label={detail} xalign={0} wrap wrapMode={Pango.WrapMode.CHAR} selectable cssClasses={['monospace', 'tool-output']} />)}
+      {shell ?? (detail === '' ? null : linkedLabel(detail, { wrap: true, wrapMode: Pango.WrapMode.CHAR, cssClasses: ['monospace', 'tool-output'] }))}
       <Gtk.Box spacing={6} halign={Gtk.Align.END}>
         <Gtk.Button label="Refuser" onClicked={() => reply('reject')} />
         <Gtk.Button label="Toujours" tooltipText={`Autoriser désormais : ${always.join(', ')}`} onClicked={() => reply('always')} />

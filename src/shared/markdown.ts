@@ -1,5 +1,7 @@
 // Minimal Markdown parser: blocks + inline styles as Pango markup. Pure (no GTK, no Node).
 
+import { mapUrls } from './links.ts';
+
 export type Block =
   | { kind: 'paragraph'; markup: string }
   | { kind: 'heading'; level: number; markup: string }
@@ -40,17 +42,27 @@ export function inline(src: string): string {
     links.push(html);
     return `${LINK_MARK}${links.length - 1}${LINK_MARK}`;
   };
+  /** Code protégé rendu tel qu'écrit, accents graves compris (adresse d'un lien). */
+  const rawCode = (t: string): string => t.replaceAll(new RegExp(`${MARK}(\\d+)${MARK}`, 'gu'), (_m, i: string) => `\`${codes[Number(i)] ?? ''}\``);
+  const anchor = (url: string, html: string): string => `<a href="${escapeMarkup(rawCode(url))}">${html}</a>`;
+  /** Rétablit le code protégé ; `linked` : ses URL deviennent des liens. */
+  const restoreCode = (html: string, linked: boolean): string =>
+    html.replaceAll(new RegExp(`${MARK}(\\d+)${MARK}`, 'gu'), (_m, i: string) => {
+      const code = codes[Number(i)] ?? '';
+      return `<tt>${linked ? mapUrls(code, { bare: true }, escapeMarkup, (t, url) => anchor(url, escapeMarkup(t))) : escapeMarkup(code)}</tt>`;
+    });
   let s = src.replaceAll(/`([^`]+)`/gu, (_m, code: string) => {
     codes.push(code);
     return `${MARK}${codes.length - 1}${MARK}`;
   });
-  s = escapeMarkup(s);
-  // texte du lien : styles autorisés, mais pas de lien automatique à l'intérieur
-  s = s.replaceAll(/\[([^\]]+)\]\(([^)\s]+)\)/gu, (_m, text: string, url: string) => protect(`<a href="${url}">${styles(text)}</a>`));
-  s = s.replaceAll(/(^|[\s(])(https?:\/\/[^\s<]+[^\s<.,;:!?)])/gu, (_m, pre: string, url: string) => `${pre}${protect(`<a href="${url}">${url}</a>`)}`);
-  s = styles(s);
-  s = s.replaceAll(new RegExp(`${LINK_MARK}(\\d+)${LINK_MARK}`, 'gu'), (_m, i: string) => links[Number(i)] ?? '');
-  return s.replaceAll(new RegExp(`${MARK}(\\d+)${MARK}`, 'gu'), (_m, i: string) => `<tt>${escapeMarkup(codes[Number(i)] ?? '')}</tt>`);
+  // texte du lien : styles et code autorisés, mais pas de lien automatique à l'intérieur
+  s = s.replaceAll(/\[([^\]]+)\]\(([^)\s]+)\)/gu, (_m, text: string, url: string) => protect(anchor(url, restoreCode(styles(escapeMarkup(text)), false))));
+  // <https://…> : les chevrons ne sont pas affichés
+  s = s.replaceAll(/<(https?:\/\/[^\s<>]+)>/gu, (_m, url: string) => protect(anchor(url, escapeMarkup(rawCode(url)))));
+  s = mapUrls(s, { bare: true, markdown: true }, (t) => t, (t, url) => protect(anchor(url, escapeMarkup(t))));
+  s = styles(escapeMarkup(s));
+  s = restoreCode(s, true);
+  return s.replaceAll(new RegExp(`${LINK_MARK}(\\d+)${LINK_MARK}`, 'gu'), (_m, i: string) => links[Number(i)] ?? '');
 }
 
 /** Markup without tags, entities decoded (plain-text fallback). */
