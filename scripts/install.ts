@@ -138,6 +138,17 @@ if (variant === '') {
   fs.rmSync(pluginOther, { recursive: true, force: true });
 }
 
+// plugin opencode « ui » (#193) : outils d'affichage (ui_chart, ui_table) rendus nativement par
+// l'app ; OpenCode 2 uniquement (ctx.tool.transform).
+const uiPluginSource = fs.readFileSync(path.join(root, 'data', 'opencode-plugin', 'ui.js'), 'utf8');
+const uiPluginFile = path.join(pluginsDir, 'opencode-gnome-ui', 'index.js');
+const uiPluginChanged = variant === '' && opencodeMajor >= 2 && (!fs.existsSync(uiPluginFile) || fs.readFileSync(uiPluginFile, 'utf8') !== uiPluginSource);
+if (variant === '') {
+  if (opencodeMajor >= 2) write(uiPluginFile, uiPluginSource);
+  // retour à OpenCode 1 : le plugin ui (API v2 seulement) ne doit pas être chargé
+  else fs.rmSync(path.dirname(uiPluginFile), { recursive: true, force: true });
+}
+
 if (variant === '') write(
   path.join(binDir, 'oc'),
   `#!/usr/bin/env bash
@@ -286,7 +297,7 @@ if (variant === '') {
   execFileSync('systemctl', ['--user', 'enable', '--now', UNIT], { stdio: 'inherit' });
   execFileSync('systemctl', ['--user', 'enable', '--now', `${REFRESH}.timer`], { stdio: 'inherit' });
   // pas de redémarrage : il couperait les sessions en cours des agents
-  if (pluginChanged) console.log(`plugin direnv installé ou mis à jour : redémarrer le serveur partagé quand aucune session ne tourne (systemctl --user restart ${UNIT})`);
+  if (pluginChanged || uiPluginChanged) console.log(`plugin ${[pluginChanged ? "direnv" : "", uiPluginChanged ? "ui" : ""].filter((x) => x !== "").join(" et ")} installé ou mis à jour : redémarrer le serveur partagé quand aucune session ne tourne (systemctl --user restart ${UNIT})`);
   console.log(`ok — serveur : http://127.0.0.1:${PORT}  ·  console : oc  ·  app : ${LAUNCHER}`);
 } else {
   console.log(`ok — app : ${LAUNCHER} (« opencode (${variant}) » dans GNOME), même serveur partagé`);

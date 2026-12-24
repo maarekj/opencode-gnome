@@ -20,6 +20,7 @@ import { horizontalScroller, ShellCommand } from './ShellCommand.ts';
 import { createMarkdownView, MarkdownView } from './Markdown.tsx';
 import { AnsweredQuestions, PermissionCard, QuestionCard, type RequestActions } from './Requests.tsx';
 import { todosOfCall, TodoRows, todoSummary } from './TodoPanel.tsx';
+import { isUiTool, uiToolWidget } from './UiToolViews.tsx';
 
 /** Demande en attente d'une réponse de l'utilisateur. */
 type Pending = { readonly kind: 'permission'; readonly request: PermissionV2 } | { readonly kind: 'question'; readonly request: FormV2 };
@@ -80,10 +81,10 @@ interface FlowContext {
 }
 
 /**
- * Appel d'outil toujours affiché, même quand les outils sont masqués : erreur, ou question
- * (dialogue avec l'utilisateur plutôt qu'outillage).
+ * Appel d'outil toujours affiché, même quand les outils sont masqués : erreur, question
+ * (dialogue avec l'utilisateur plutôt qu'outillage), ou affichage demandé par l'agent (ui_*, #193).
  */
-const alwaysShown = (t: ToolCall): boolean => t.status === 'error' || t.name === 'question';
+const alwaysShown = (t: ToolCall): boolean => t.status === 'error' || t.name === 'question' || isUiTool(t.name);
 
 const pendingList = (c: Conversation): Pending[] => [
   ...c.permissions().map((request): Pending => ({ kind: 'permission', request })),
@@ -350,6 +351,11 @@ interface Unfold {
 }
 
 function ToolLine({ tool: p, open, generic = false }: { tool: ToolCall; open: Unfold; generic?: boolean }): JSX.Element {
+  // outils d'affichage du plugin ui (#193) : widget natif (graphique, tableau) à la place de la ligne
+  if (!generic && isUiTool(p.name) && p.status === 'completed') {
+    const widget = uiToolWidget(p);
+    if (widget !== null) return widget;
+  }
   if (!generic && (p.name === 'todowrite' || p.name === 'todoread')) return <TodoToolLine tool={p} open={open} />;
   if (!generic && (p.name === 'edit' || p.name === 'write') && p.status !== 'error') {
     const patch = editPatch(p);

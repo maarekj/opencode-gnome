@@ -219,6 +219,13 @@ export function Table({ header, rows }: { header: string[]; rows: string[][] }):
   return table;
 }
 
+/** Tableau prêt à poser hors d'un rendu markdown (cellules en markup Pango déjà échappé). */
+export function markdownTable(header: string[], rows: string[][]): Gtk.Widget {
+  const table = Table({ header, rows });
+  fitTable(table);
+  return table;
+}
+
 const HEADING_CSS: Readonly<Record<number, string>> = { 1: 'title-2', 2: 'title-3' };
 
 function assertNever(value: never): never {
