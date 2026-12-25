@@ -78,6 +78,8 @@ interface FlowContext {
   readonly subagents: SubagentContext | undefined;
   /** fork de la session à partir d'un message de l'utilisateur */
   readonly fork: ((messageID: string, text: string) => void) | undefined;
+  /** annotation d'un message de l'agent (fenêtre dédiée, #200) */
+  readonly annotate: ((text: string) => void) | undefined;
   /** page affichée : sinon le markdown en cours d'écriture n'est pas redessiné (#158) */
   readonly active: Accessor<boolean>;
 }
@@ -699,7 +701,7 @@ function throttled(source: Accessor<string>, active: Accessor<boolean>): Accesso
  * Message en markdown, sélectionnable d'un bloc (un seul TextView), avec un bouton « Copier »
  * (markdown source) qui apparaît au survol.
  */
-function Copyable({ text: source, css, active, onFork, readable = false }: { text: Accessor<string>; css: string; active: Accessor<boolean>; onFork?: (() => void) | undefined; readable?: boolean }): JSX.Element {
+function Copyable({ text: source, css, active, onFork, onAnnotate, readable = false }: { text: Accessor<string>; css: string; active: Accessor<boolean>; onFork?: (() => void) | undefined; onAnnotate?: ((text: string) => void) | undefined; readable?: boolean }): JSX.Element {
   return (
     <Gtk.Overlay cssClasses={['copyable', css]}>
       {readable ? (
@@ -707,6 +709,18 @@ function Copyable({ text: source, css, active, onFork, readable = false }: { tex
           {ReadButton(() => source.peek(), 'Lire à voix haute', ['flat', 'circular', 'copy-button'])}
         </Gtk.Box>
       ) : null}
+      {onAnnotate === undefined ? null : (
+        <Gtk.Button
+          $type="overlay"
+          iconName="document-edit-symbolic"
+          tooltipText="Annoter ce message : commenter des passages, puis envoyer à l'agent"
+          halign={Gtk.Align.END}
+          valign={Gtk.Align.START}
+          marginEnd={72}
+          cssClasses={['flat', 'circular', 'copy-button']}
+          onClicked={() => onAnnotate(source.peek())}
+        />
+      )}
       {onFork === undefined ? null : (
         <Gtk.Button
           $type="overlay"
@@ -818,7 +832,7 @@ function BlockView({ block, ctx }: { block: Block; ctx: FlowContext }): Gtk.Widg
       widget = <TurnFooter turn={block.turn} />;
       break;
     case 'text':
-      widget = <Copyable text={text(block.item)} css="assistant-message" active={ctx.active} readable />;
+      widget = <Copyable text={text(block.item)} css="assistant-message" active={ctx.active} readable onAnnotate={ctx.annotate} />;
       break;
     case 'reasoning':
       widget = (
@@ -1065,6 +1079,7 @@ export function ConversationView({
   maxWidth,
   subagents,
   fork,
+  annotate,
   emptyClick,
   revealer,
   active,
@@ -1082,6 +1097,8 @@ export function ConversationView({
   maxWidth: Accessor<number>;
   subagents?: SubagentContext;
   fork?: ((messageID: string, text: string) => void) | undefined;
+  /** annotation d'un message de l'agent (fenêtre dédiée, #200) */
+  annotate?: ((text: string) => void) | undefined;
   /** clic dans l'espace vide de part et d'autre de la conversation (focus du compositeur) */
   emptyClick?: (() => void) | undefined;
   /** reçoit la fonction qui affiche et met en évidence un message (résultats de recherche) */
@@ -1089,7 +1106,7 @@ export function ConversationView({
 }): JSX.Element {
   // spinner tant que l'animation d'entrée n'est pas finie ou que rien n'est chargé
   const showLoading = createComputed(() => !revealed() || (conversation.loading() && conversation.blocks().length === 0));
-  const ctx: FlowContext = { conversation, actions, cards: new CardRegistry(), showTools, subagents, fork, active: active ?? createState(true)[0] };
+  const ctx: FlowContext = { conversation, actions, cards: new CardRegistry(), showTools, subagents, fork, annotate, active: active ?? createState(true)[0] };
 
   // demandes non rattachées à un appel d'outil affiché : en fin de conversation
   const orphans = createComputed((): Pending[] => {

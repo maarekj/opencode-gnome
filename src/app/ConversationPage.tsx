@@ -20,6 +20,7 @@ import { reviewTarget } from './SessionsPage.tsx';
 import { openExtensions } from './ExtensionsDialog.ts';
 import { openFolder } from './OpenFolder.ts';
 import type { SessionActions } from './SessionMenu.ts';
+import { openAnnotateWindow } from './AnnotateWindow.tsx';
 import { ConversationView } from './ConversationView.tsx';
 import { openGitWindow } from './GitWindow.tsx';
 import type { RequestActions } from './Requests.tsx';
@@ -230,6 +231,7 @@ export function createConversationPage(opts: {
             client,
             sessionID,
             dir,
+            annotate: () => annotate(lastAssistantText()),
             session: () => store.session(sessionID) ?? view.peek()?.session,
             userMessages: () => conversation.userMessages(),
             toast,
@@ -287,6 +289,31 @@ export function createConversationPage(opts: {
         settings,
       });
 
+    /** ouvre la fenêtre d'annotation sur `text` (bouton d'un message, /annotate) */
+    const annotate = (text: string): void => {
+      if (text.trim() === '') {
+        toast('Rien à annoter');
+        return;
+      }
+      if (!(page instanceof Gtk.Widget)) return;
+      openAnnotateWindow(page, {
+        title: view.peek()?.session.title ?? 'Session',
+        text,
+        send: (prompt) => client.prompt(sessionID, dir(), prompt),
+        toast,
+      });
+    };
+    /** texte du dernier message de l'agent (builtin /annotate) */
+    const lastAssistantText = (): string => {
+      const blocks = conversation.blocks.peek();
+      for (let i = blocks.length - 1; i >= 0; i -= 1) {
+        const b = blocks[i];
+        if (b === undefined || b.kind !== 'text') continue;
+        const item = b.item.peek();
+        return 'text' in item ? item.text : '';
+      }
+      return '';
+    };
     /** affiche un message de la conversation (fourni par la vue) */
     let revealMessage: ((messageID: string, partID?: string) => void) | null = null;
     const page = (
@@ -382,6 +409,7 @@ export function createConversationPage(opts: {
             showTools={showTools}
             maxWidth={settings.data((d) => d.maxWidth)}
             fork={child ? undefined : (messageID: string, text: string) => opts.forkFrom(sessionID, dir(), messageID, text)}
+            annotate={child ? undefined : annotate}
             subagents={{
               activity: (id) => store.activity(id),
               // republié à chaque changement de statut / demande (toutes sessions)

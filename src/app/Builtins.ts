@@ -18,6 +18,8 @@ export interface BuiltinContext {
   readonly newSession: (directory: string) => void;
   readonly sessionActions: (session: Session) => SessionActions;
   readonly attach: (directory: string, sessionID?: string) => void;
+  /** ouvre la fenêtre d'annotation sur le dernier message de l'agent (#200) */
+  readonly annotate: () => void;
   /** widget parent des dialogues */
   readonly parent: () => Gtk.Widget;
 }
@@ -30,6 +32,14 @@ const required = (s: Session | undefined): Session => {
 export function builtinCommands(ctx: BuiltinContext): BuiltinCommand[] {
   const { client, sessionID, dir, toast } = ctx;
   return [
+    {
+      name: 'annotate',
+      description: "Annoter le dernier message de l'agent (passages commentés envoyés à l'agent)",
+      run: () => {
+        ctx.annotate();
+        return Promise.resolve(null);
+      },
+    },
     {
       name: 'compact',
       description: 'Compacter la session (résumé du contexte)',

@@ -1,6 +1,7 @@
 // Demandes en attente d'une réponse, affichées dans le flux de la conversation : permissions
 // (autoriser / toujours / refuser) et formulaires (questions de l'agent, champs typés d'OpenCode
 // 2) ; plus le rappel replié d'une question déjà répondue.
+import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
 import { esc } from '../shared/format.ts';
@@ -9,6 +10,10 @@ import type { FormAnswer, FormField, FormV2, PermissionV2 } from '../shared/v2/s
 import { openUri } from './OpenFolder.ts';
 import { linkedLabel } from './Links.ts';
 import { ShellCommand } from './ShellCommand.ts';
+
+// sélecteur du formulaire « fichier » (#199) : sans promisification, l'appel échoue en silence
+Gio._promisify(Gtk.FileDialog.prototype, 'open', 'open_finish');
+Gio._promisify(Gtk.FileDialog.prototype, 'select_folder', 'select_folder_finish');
 
 /** Réponses : résolues à false en cas d'échec (erreur déjà affichée). */
 export interface RequestActions {
@@ -179,6 +184,8 @@ function shown(f: FormField, values: (key: string) => unknown): boolean {
 /** Formulaire (questions de l'agent) : un bloc par champ, « Répondre » / « Ignorer ». */
 export function QuestionCard({ request, actions }: { request: FormV2; actions: RequestActions }): JSX.Element {
   let card: Gtk.Widget | null = null;
+  // formulaire « fichier / dossier » du plugin ui (#199) : sélecteur natif en plus du champ
+  const fileKind = request.metadata?.['kind'] === 'opencode-gnome.file' ? (request.metadata['select'] === 'folder' ? 'folder' : 'file') : null;
   const inputs: { field: FormField; input: FieldInput; row: Gtk.Box }[] = [];
   for (const f of request.fields) {
     const input = fieldInput(f);
@@ -188,7 +195,29 @@ export function QuestionCard({ request, actions }: { request: FormV2; actions: R
     // question de l'agent : la question est la description, le titre un en-tête court
     if (description !== '') row.append(new Gtk.Label({ label: description, xalign: 0, wrap: true, cssClasses: ['heading'] }));
     else if (title !== '') row.append(new Gtk.Label({ label: title, xalign: 0, wrap: true, cssClasses: ['heading'] }));
-    row.append(input.widget);
+    if (fileKind !== null && input.widget instanceof Gtk.Entry) {
+      const entry = input.widget;
+      const line = new Gtk.Box({ spacing: 6 });
+      entry.hexpand = true;
+      line.append(entry);
+      const browse = new Gtk.Button({ label: 'Parcourir…', tooltipText: fileKind === 'folder' ? 'Choisir un dossier' : 'Choisir un fichier' });
+      browse.connect('clicked', () => {
+        const root = browse.get_root();
+        const win = root instanceof Gtk.Window ? root : null;
+        const dialog = new Gtk.FileDialog({ title: request.title, modal: true });
+        void (async () => {
+          try {
+            const file: Gio.File | null = await (fileKind === 'folder' ? dialog.select_folder(win, null) : dialog.open(win, null));
+            const path = file?.get_path() ?? null;
+            if (path !== null) entry.text = path;
+          } catch {
+            // annulé
+          }
+        })();
+      });
+      line.append(browse);
+      row.append(line);
+    } else row.append(input.widget);
     inputs.push({ field: f, input, row });
   }
   const values = (key: string): unknown => inputs.find((i) => i.input.key === key)?.input.value();

@@ -32,6 +32,22 @@ function tableText(input) {
     .join('\n');
 }
 
+import { execFile } from 'node:child_process';
+
+/** Attend la réponse (ou l'annulation) d'un formulaire ; annule le formulaire si l'agent est interrompu. */
+async function waitForm(ctx, sessionID, formID, signal) {
+  for (;;) {
+    if (signal?.aborted) {
+      await ctx.session.form.cancel({ sessionID, formID, message: 'Agent interrompu' }).catch(() => {});
+      throw new Error('interrompu');
+    }
+    const detail = await ctx.session.form.get({ sessionID, formID });
+    if (detail.state.status === 'answered') return detail.state.answer;
+    if (detail.state.status === 'cancelled') return null;
+    await new Promise((r) => setTimeout(r, 400));
+  }
+}
+
 export default {
   id: 'opencode-gnome.ui',
   async setup(ctx) {
@@ -138,6 +154,172 @@ export default {
         },
         options: { namespace: 'ui', codemode: false },
         execute: async (input) => ({ content: `[image : ${input.path}]${input.title ? ` — ${input.title}` : ''}` }),
+      });
+      editor.add({
+        name: 'timeline',
+        description:
+          "Affiche une frise d'étapes à l'utilisateur (planning, jalons, déroulé d'un incident) : chaque étape a un libellé, et en option un moment (`when`), un état (done / current / todo / failed) et un détail.",
+        input: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', description: 'titre affiché au-dessus' },
+            steps: {
+              type: 'array',
+              minItems: 1,
+              items: {
+                type: 'object',
+                properties: {
+                  label: { type: 'string' },
+                  when: { type: 'string', description: 'moment (« 10 h 30 », « S12 », « mars »…) ' },
+                  status: { type: 'string', enum: ['done', 'current', 'todo', 'failed'], description: 'état de l\'étape (défaut : todo)' },
+                  detail: { type: 'string', description: 'précision sous le libellé' },
+                },
+                required: ['label'],
+                additionalProperties: false,
+              },
+            },
+          },
+          required: ['steps'],
+          additionalProperties: false,
+        },
+        options: { namespace: 'ui', codemode: false },
+        execute: async (input) => {
+          const mark = { done: '✓', current: '▶', todo: '○', failed: '✗' };
+          const lines = (Array.isArray(input.steps) ? input.steps : []).map((st) => `${mark[st.status] ?? '○'} ${st.when ? `${st.when} — ` : ''}${st.label}${st.detail ? ` (${st.detail})` : ''}`);
+          return { content: [input.title ?? '', ...lines].filter((l) => l !== '').join('\n') };
+        },
+      });
+      editor.add({
+        name: 'tree',
+        description:
+          "Affiche une arborescence repliable à l'utilisateur (structure de fichiers, hiérarchie, plan). Chaque nœud : `label`, et en option `detail` et `children` (liste de nœuds de la même forme, profondeur libre).",
+        input: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', description: 'titre affiché au-dessus' },
+            nodes: {
+              type: 'array',
+              minItems: 1,
+              items: {
+                type: 'object',
+                description: 'nœud : { label, detail?, children?: [nœuds de la même forme] }',
+                properties: {
+                  label: { type: 'string' },
+                  detail: { type: 'string' },
+                  children: { type: 'array', items: { type: 'object', additionalProperties: true } },
+                },
+                required: ['label'],
+                additionalProperties: false,
+              },
+            },
+          },
+          required: ['nodes'],
+          additionalProperties: false,
+        },
+        options: { namespace: 'ui', codemode: false },
+        execute: async (input) => {
+          const lines = [];
+          const walk = (nodes, depth) => {
+            if (depth > 10 || !Array.isArray(nodes)) return;
+            for (const n of nodes) {
+              if (typeof n?.label !== 'string') continue;
+              lines.push(`${'  '.repeat(depth)}- ${n.label}${typeof n.detail === 'string' && n.detail !== '' ? ` — ${n.detail}` : ''}`);
+              walk(n.children, depth + 1);
+            }
+          };
+          walk(input.nodes, 0);
+          return { content: [input.title ?? '', ...lines].filter((l) => l !== '').join('\n') };
+        },
+      });
+      editor.add({
+        name: 'notify',
+        description:
+          "Envoie une notification de bureau GNOME à l'utilisateur (visible même si la fenêtre est fermée) : fin d'une tâche longue, événement important. À utiliser avec parcimonie.",
+        input: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            body: { type: 'string', description: 'texte sous le titre' },
+          },
+          required: ['title'],
+          additionalProperties: false,
+        },
+        options: { namespace: 'ui', codemode: false },
+        execute: async (input) => {
+          const title = String(input.title);
+          const body = String(input.body ?? '');
+          // gdbus (glib, toujours présent sur GNOME) ; notify-send en repli
+          const run = (cmd, args) => new Promise((resolve) => {
+            execFile(cmd, args, (err) => resolve(err ?? null));
+          });
+          const viaGdbus = await run('gdbus', ['call', '--session', '--dest', 'org.freedesktop.Notifications', '--object-path', '/org/freedesktop/Notifications', '--method', 'org.freedesktop.Notifications.Notify', '--', 'opencode', '0', '', title, body, '[]', '{}', '8000']);
+          if (viaGdbus === null) return { content: `Notification envoyée : ${title}` };
+          const viaNotifySend = await run('notify-send', ['--app-name=opencode', '--', title, body]);
+          if (viaNotifySend === null) return { content: `Notification envoyée : ${title}` };
+          return { content: `Notification impossible : ${viaGdbus.message} ; ${viaNotifySend.message}` };
+        },
+      });
+      editor.add({
+        name: 'progress',
+        description:
+          "Affiche une barre d'avancement à l'utilisateur : `value` (et `total`, sinon value est un pourcentage 0-100). Rappeler l'outil avec de nouvelles valeurs ajoute une barre à jour.",
+        input: {
+          type: 'object',
+          properties: {
+            label: { type: 'string', description: 'ce qui avance (« Migration des fichiers »)' },
+            value: { type: 'number' },
+            total: { type: 'number', description: 'si présent : avancement = value / total' },
+          },
+          required: ['value'],
+          additionalProperties: false,
+        },
+        options: { namespace: 'ui', codemode: false },
+        execute: async (input) => {
+          const pct = typeof input.total === 'number' && input.total > 0 ? Math.round((input.value / input.total) * 100) : Math.round(input.value);
+          return { content: `${input.label ?? 'Avancement'} : ${Math.max(0, Math.min(100, pct))} %${typeof input.total === 'number' ? ` (${input.value}/${input.total})` : ''}` };
+        },
+      });
+      editor.add({
+        name: 'file',
+        description:
+          "Demande un fichier ou un dossier à l'utilisateur (sélecteur natif dans opencode-gnome, chemin tapé ailleurs) et ATTEND sa réponse. Renvoie le chemin choisi.",
+        input: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', description: 'ce qui est demandé (« Choisis le fichier de config »)' },
+            kind: { type: 'string', enum: ['file', 'folder'], description: 'fichier (défaut) ou dossier' },
+          },
+          required: ['title'],
+          additionalProperties: false,
+        },
+        options: { namespace: 'ui', codemode: false },
+        execute: async (input, context) => {
+          const form = await ctx.session.form.create({
+            sessionID: context.sessionID,
+            title: input.title,
+            metadata: { tool: { id: context.id }, kind: 'opencode-gnome.file', select: input.kind ?? 'file' },
+            fields: [{ key: 'path', type: 'string', title: input.title, description: 'Chemin absolu', required: true }],
+          });
+          const answer = await waitForm(ctx, context.sessionID, form.id, context.signal);
+          if (answer === null) return { content: "L'utilisateur a annulé la sélection." };
+          return { content: `Chemin choisi : ${String(answer['path'])}` };
+        },
+      });
+      editor.add({
+        name: 'preview',
+        description:
+          "Affiche un aperçu HTML rendu (maquette, page, SVG, composant) à l'utilisateur, dans un cadre confiné : JavaScript désactivé, pas d'accès réseau (styles inline bienvenus, pas de ressources distantes). Hors opencode-gnome, seul le source est montré.",
+        input: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', description: 'titre affiché au-dessus' },
+            html: { type: 'string', description: 'le HTML à rendre' },
+          },
+          required: ['html'],
+          additionalProperties: false,
+        },
+        options: { namespace: 'ui', codemode: false },
+        execute: async (input) => ({ content: `Aperçu HTML (${String(input.html).length} caractères)${input.title ? ` — ${input.title}` : ''}` }),
       });
       editor.add({
         name: 'table',

@@ -11,6 +11,7 @@ import Pango from 'gi://Pango';
 import PangoCairo from 'gi://PangoCairo';
 import * as z from 'zod/mini';
 import type { ToolCall } from '../shared/conversation.ts';
+import { errorMessage } from '../shared/errors.ts';
 import { esc } from '../shared/format.ts';
 import { loadTexture, openPreview } from './Attachments.tsx';
 import { createDiffView } from './DiffView.ts';
@@ -36,7 +37,37 @@ const Stat = z.object({
   detail: z.optional(z.string()),
 });
 const Stats = z.object({ title: z.optional(z.string()), stats: z.array(Stat) });
+const Step = z.object({
+  label: z.string(),
+  when: z.optional(z.string()),
+  status: z.optional(z.enum(['done', 'current', 'todo', 'failed'])),
+  detail: z.optional(z.string()),
+});
+const Timeline = z.object({ title: z.optional(z.string()), steps: z.array(Step) });
+interface TreeNode {
+  readonly label: string;
+  readonly detail?: string;
+  readonly children?: readonly TreeNode[];
+}
+/** Nœud d'arbre validé à la main (récursif), profondeur bornée. */
+function parseNodes(v: unknown, depth = 0): TreeNode[] | null {
+  if (!Array.isArray(v) || depth > 10) return null;
+  const out: TreeNode[] = [];
+  for (const raw of v) {
+    if (typeof raw !== 'object' || raw === null) return null;
+    const label: unknown = Reflect.get(raw, 'label');
+    if (typeof label !== 'string' || label === '') return null;
+    const detail: unknown = Reflect.get(raw, 'detail');
+    const rawChildren: unknown = Reflect.get(raw, 'children');
+    const children = rawChildren === undefined ? [] : (parseNodes(rawChildren, depth + 1) ?? []);
+    out.push({ label, ...(typeof detail === 'string' && detail !== '' ? { detail } : {}), ...(children.length > 0 ? { children } : {}) });
+  }
+  return out;
+}
 const Diff = z.object({ title: z.optional(z.string()), path: z.optional(z.string()), diff: z.string() });
+const Notify = z.object({ title: z.string(), body: z.optional(z.string()) });
+const Preview = z.object({ title: z.optional(z.string()), html: z.string() });
+const Progress = z.object({ label: z.optional(z.string()), value: z.number(), total: z.optional(z.number()) });
 const ImageInput = z.object({ title: z.optional(z.string()), path: z.string() });
 type ChartData = z.output<typeof Chart>;
 
@@ -385,7 +416,7 @@ function chartWidget(d: ChartData): Gtk.Widget {
 const TREND = { up: '↗', down: '↘', flat: '→' } as const;
 
 /** Enveloppe un rendu avec la bascule « valeurs en texte » (copiable), comme le graphique. */
-function withTextToggle(body: Gtk.Widget, text: string): Gtk.Widget {
+function withTextToggle(body: Gtk.Widget, text: string): Gtk.Box {
   const box = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 4 });
   const stack = new Gtk.Stack({ transitionType: Gtk.StackTransitionType.CROSSFADE, vhomogeneous: false });
   stack.add_named(body, 'widget');
@@ -486,6 +517,240 @@ function imageWidget(d: z.output<typeof ImageInput>): Gtk.Widget | null {
   return box;
 }
 
+/** Texte aligné d'un tableau (bascule « texte ») — même forme que le fallback du plugin. */
+function tableText(d: z.output<typeof Table>): string {
+  const all = [d.columns, ...d.rows];
+  const widths = d.columns.map((_c, x) => Math.max(...all.map((r) => (r[x] ?? '').length)));
+  const line = (r: readonly string[]): string => `| ${d.columns.map((_c, x) => (r[x] ?? '').padEnd(widths[x] ?? 0)).join(' | ')} |`;
+  return [d.title ?? '', line(d.columns), line(widths.map((w) => '-'.repeat(w))), ...d.rows.map(line)].filter((l) => l !== '').join('\n');
+}
+
+/** Texte d'une frise (bascule « texte »). */
+function timelineText(d: z.output<typeof Timeline>): string {
+  const lines = d.steps.map((st) => `${STEP_MARK[st.status ?? 'todo'] ?? '○'} ${st.when === undefined || st.when === '' ? '' : `${st.when} — `}${st.label}${st.detail === undefined || st.detail === '' ? '' : ` (${st.detail})`}`);
+  return [d.title ?? '', ...lines].filter((l) => l !== '').join('\n');
+}
+
+/** Texte indenté d'un arbre (bascule « texte »). */
+function treeText(title: string | undefined, nodes: readonly TreeNode[]): string {
+  const lines: string[] = [];
+  const walk = (list: readonly TreeNode[], depth: number): void => {
+    for (const n of list) {
+      lines.push(`${'  '.repeat(depth)}- ${n.label}${n.detail === undefined ? '' : ` — ${n.detail}`}`);
+      if (n.children !== undefined) walk(n.children, depth + 1);
+    }
+  };
+  walk(nodes, 0);
+  return [title ?? '', ...lines].filter((l) => l !== '').join('\n');
+}
+
+const STEP_COLOR: Readonly<Record<string, string>> = { done: '#33d17a', current: '#3584e4', failed: '#e01b24' };
+const STEP_MARK: Readonly<Record<string, string>> = { done: '✓', current: '▶', todo: '○', failed: '✗' };
+
+/** Frise d'étapes : rail (pastille colorée reliée), libellé, moment, détail. */
+function timelineWidget(d: z.output<typeof Timeline>): Gtk.Widget {
+  const box = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 6, marginTop: 6 });
+  if (d.title !== undefined && d.title !== '') box.append(new Gtk.Label({ label: d.title, cssClasses: ['heading'], xalign: 0 }));
+  const list = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL });
+  d.steps.forEach((st, i) => {
+    const row = new Gtk.Box({ spacing: 10 });
+    const status = st.status ?? 'todo';
+    row.update_property([Gtk.AccessibleProperty.LABEL], [`${STEP_MARK[status] ?? '○'} ${st.when === undefined ? '' : `${st.when} — `}${st.label}`]);
+    const rail = new Gtk.DrawingArea({ widthRequest: 18 });
+    const first = i === 0;
+    const last = i === d.steps.length - 1;
+    rail.set_draw_func((_a, cr, w, h) => {
+      const fg = rail.get_color();
+      const cx = w / 2;
+      const cy = 11;
+      cr.setSourceRGBA(fg.red, fg.green, fg.blue, 0.2);
+      cr.setLineWidth(2);
+      if (!first) {
+        cr.moveTo(cx, 0);
+        cr.lineTo(cx, cy - 6);
+        cr.stroke();
+      }
+      if (!last) {
+        cr.moveTo(cx, cy + 6);
+        cr.lineTo(cx, h);
+        cr.stroke();
+      }
+      const hex = STEP_COLOR[status];
+      if (hex === undefined) {
+        cr.setSourceRGBA(fg.red, fg.green, fg.blue, 0.4);
+        cr.arc(cx, cy, 4, 0, 2 * Math.PI);
+        cr.stroke();
+      } else {
+        setSource(cr, hex);
+        cr.arc(cx, cy, status === 'current' ? 5.5 : 4.5, 0, 2 * Math.PI);
+        cr.fill();
+      }
+    });
+    row.append(rail);
+    const texts = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, marginTop: 2, marginBottom: 8, hexpand: true });
+    const head = new Gtk.Box({ spacing: 8 });
+    const when = st.when ?? '';
+    head.append(new Gtk.Label({ label: when, visible: when !== '', cssClasses: ['dim-label', 'caption', 'numeric'], valign: Gtk.Align.BASELINE_FILL }));
+    head.append(new Gtk.Label({ label: st.label, xalign: 0, wrap: true, hexpand: true, valign: Gtk.Align.BASELINE_FILL, cssClasses: status === 'current' ? ['heading'] : [] }));
+    texts.append(head);
+    const detail = st.detail ?? '';
+    texts.append(new Gtk.Label({ label: detail, visible: detail !== '', xalign: 0, wrap: true, cssClasses: ['dim-label', 'caption'] }));
+    row.append(texts);
+    list.append(row);
+  });
+  box.append(list);
+  return withTextToggle(box, timelineText(d));
+}
+
+/** Arborescence repliable : expanders imbriqués (dépliée sur 2 niveaux). */
+function treeWidget(title: string | undefined, nodes: readonly TreeNode[]): Gtk.Widget {
+  const box = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 6, marginTop: 6 });
+  if (title !== undefined && title !== '') box.append(new Gtk.Label({ label: title, cssClasses: ['heading'], xalign: 0 }));
+  const build = (list: readonly TreeNode[], depth: number): Gtk.Widget => {
+    const col = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 2, marginStart: depth === 0 ? 0 : 16 });
+    for (const n of list) {
+      const line = new Gtk.Box({ spacing: 8 });
+      line.append(new Gtk.Label({ label: n.label, xalign: 0, wrap: true }));
+      if (n.detail !== undefined) line.append(new Gtk.Label({ label: n.detail, xalign: 0, ellipsize: Pango.EllipsizeMode.END, tooltipText: n.detail, cssClasses: ['dim-label', 'caption'], valign: Gtk.Align.BASELINE_FILL }));
+      if (n.children === undefined) {
+        line.marginStart = 14;
+        col.append(line);
+      } else {
+        const exp = new Gtk.Expander({ expanded: depth < 2, child: build(n.children, depth + 1) });
+        exp.labelWidget = line;
+        col.append(exp);
+      }
+    }
+    return col;
+  };
+  box.append(build(nodes, 0));
+  return withTextToggle(box, treeText(title, nodes));
+}
+
+/** Notification envoyée : rappel discret dans la conversation. */
+function notifyWidget(d: z.output<typeof Notify>): Gtk.Widget {
+  const row = new Gtk.Box({ spacing: 8, marginTop: 4, cssClasses: ['dim-label'] });
+  row.append(new Gtk.Image({ iconName: 'preferences-system-notifications-symbolic', valign: Gtk.Align.START, marginTop: 2 }));
+  const texts = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL });
+  texts.append(new Gtk.Label({ label: `Notification : ${d.title}`, xalign: 0, wrap: true }));
+  const body = d.body ?? '';
+  texts.append(new Gtk.Label({ label: body, visible: body !== '', xalign: 0, wrap: true, cssClasses: ['caption'] }));
+  row.append(texts);
+  return row;
+}
+
+/** Barre d'avancement (statique : chaque appel de l'agent en pose une à jour). */
+function progressWidget(d: z.output<typeof Progress>): Gtk.Widget {
+  const fraction = Math.max(0, Math.min(1, d.total !== undefined && d.total > 0 ? d.value / d.total : d.value / 100));
+  const box = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 4, marginTop: 6 });
+  const head = new Gtk.Box({ spacing: 8 });
+  head.append(new Gtk.Label({ label: d.label ?? 'Avancement', xalign: 0, hexpand: true, wrap: true }));
+  head.append(new Gtk.Label({ label: d.total === undefined ? `${Math.round(fraction * 100)} %` : `${fmt(d.value)}/${fmt(d.total)} · ${Math.round(fraction * 100)} %`, cssClasses: ['dim-label', 'caption', 'numeric'] }));
+  box.append(head);
+  const bar = new Gtk.ProgressBar({ fraction, hexpand: true });
+  bar.update_property([Gtk.AccessibleProperty.LABEL], [`${d.label ?? 'Avancement'} : ${Math.round(fraction * 100)} %`]);
+  box.append(bar);
+  return box;
+}
+
+/**
+ * Vue WebKit d'un HTML. Confinée par défaut : JavaScript désactivé, réseau bloqué (session
+ * éphémère derrière un proxy inaccessible) — l'agent ne peut ni exécuter du code ni faire sortir
+ * de données. `live` (bouton « Activer le JS », décision de l'utilisateur) : JS et réseau actifs.
+ * Import paresseux : WebKit absent (ancienne installation) = repli, pas un échec au démarrage.
+ */
+async function webView(html: string, live: boolean): Promise<Gtk.Widget | null> {
+  try {
+    const { default: WebKit } = await import('gi://WebKit?version=6.0');
+    const session = WebKit.NetworkSession.new_ephemeral();
+    if (!live) session.set_proxy_settings(WebKit.NetworkProxyMode.CUSTOM, WebKit.NetworkProxySettings.new('http://127.0.0.1:1', null));
+    const view = new WebKit.WebView({ networkSession: session, settings: new WebKit.Settings({ enableJavascript: live }) });
+    // pas de menu contextuel WebKit : « Recharger » sur un HTML injecté donne une page blanche
+    view.connect('context-menu', () => true);
+    view.load_html(html, null);
+    return view;
+  } catch (e) {
+    console.warn(`ui_preview : WebKit indisponible (${errorMessage(e)})`);
+    return null;
+  }
+}
+
+/** (Re)pose la vue WebKit dans `host` une fois chargée ; à défaut, un mot d'explication. */
+function fillWebView(host: Gtk.Box, html: string, expand: boolean, live = false): void {
+  for (let w = host.get_first_child(); w !== null; ) {
+    const next = w.get_next_sibling();
+    host.remove(w);
+    w = next;
+  }
+  host.append(new Adw.Spinner({ widthRequest: 24, heightRequest: 24, marginTop: 24, marginBottom: 24 }));
+  void webView(html, live).then((view) => {
+    const spinner = host.get_first_child();
+    if (spinner !== null) host.remove(spinner);
+    if (view === null) host.append(new Gtk.Label({ label: 'WebKit indisponible : source via le bouton « texte ».', cssClasses: ['dim-label'], marginTop: 12, marginBottom: 12 }));
+    else {
+      if (expand) view.vexpand = true;
+      else view.heightRequest = 380;
+      view.hexpand = true;
+      host.append(view);
+    }
+    return null;
+  });
+}
+
+/** Aperçu HTML : WebView bornée, bascule « source », agrandissement dans une fenêtre. */
+function previewWidget(d: z.output<typeof Preview>): Gtk.Widget | null {
+  const box = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 6, marginTop: 6 });
+  if (d.title !== undefined && d.title !== '') box.append(new Gtk.Label({ label: d.title, cssClasses: ['heading'], xalign: 0 }));
+  const frame = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, cssClasses: ['card'], overflow: Gtk.Overflow.HIDDEN });
+  fillWebView(frame, d.html, false);
+  /** JS et réseau activés par l'utilisateur (suivi par la fenêtre agrandie) */
+  let live = false;
+  const body = withTextToggle(frame, d.html);
+  // bouton « Agrandir » glissé à côté de la bascule texte
+  const buttons = body.get_last_child();
+  if (buttons instanceof Gtk.ToggleButton) {
+    const line = new Gtk.Box({ halign: Gtk.Align.END, spacing: 2 });
+    body.remove(buttons);
+    // confiné par défaut ; l'utilisateur peut activer le JS et le réseau (rechargement)
+    const activate = new Gtk.Button({
+      label: 'Activer le JS',
+      tooltipText: "Recharger l'aperçu avec le JavaScript et les ressources distantes activés (l'aperçu est confiné par défaut)",
+      cssClasses: ['flat', 'caption', 'dim-label'],
+      valign: Gtk.Align.CENTER,
+    });
+    activate.connect('clicked', () => {
+      live = true;
+      activate.visible = false;
+      fillWebView(frame, d.html, false, true);
+    });
+    line.append(activate);
+    const enlarge = new Gtk.Button({ iconName: 'view-fullscreen-symbolic', tooltipText: "Agrandir l'aperçu", cssClasses: ['flat', 'circular', 'dim-label'] });
+    enlarge.connect('clicked', () => {
+      const root = box.get_root();
+      const app = root instanceof Gtk.Window ? root.application : null;
+      const win = new Adw.Window({ title: d.title === undefined || d.title === '' ? 'Aperçu' : d.title, defaultWidth: 1100, defaultHeight: 760, ...(app === null ? {} : { application: app }) });
+      const big = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL });
+      fillWebView(big, d.html, true, live);
+      const toolbar = new Adw.ToolbarView({ content: big });
+      toolbar.add_top_bar(new Adw.HeaderBar());
+      win.content = toolbar;
+      const keys = new Gtk.EventControllerKey();
+      keys.connect('key-pressed', (_c: Gtk.EventControllerKey, keyval: number) => {
+        if (keyval !== Gdk.KEY_Escape) return false;
+        win.close();
+        return true;
+      });
+      win.add_controller(keys);
+      win.present();
+    });
+    line.append(enlarge);
+    line.append(buttons);
+    body.append(line);
+  }
+  box.append(body);
+  return box;
+}
+
 /** Widget natif d'un appel d'outil `ui_*` terminé ; null si l'entrée est invalide (rendu générique). */
 export function uiToolWidget(tool: ToolCall): Gtk.Widget | null {
   if (tool.name === 'ui_chart') {
@@ -504,16 +769,38 @@ export function uiToolWidget(tool: ToolCall): Gtk.Widget | null {
     const r = ImageInput.safeParse(tool.input);
     return r.success ? imageWidget(r.data) : null;
   }
+  if (tool.name === 'ui_timeline') {
+    const r = Timeline.safeParse(tool.input);
+    return r.success && r.data.steps.length > 0 ? timelineWidget(r.data) : null;
+  }
+  if (tool.name === 'ui_tree') {
+    if (typeof tool.input !== 'object' || !('nodes' in tool.input)) return null;
+    const nodes = parseNodes(tool.input['nodes']);
+    const title: unknown = tool.input['title'];
+    return nodes !== null && nodes.length > 0 ? treeWidget(typeof title === 'string' ? title : undefined, nodes) : null;
+  }
+  if (tool.name === 'ui_notify') {
+    const r = Notify.safeParse(tool.input);
+    return r.success ? notifyWidget(r.data) : null;
+  }
+  if (tool.name === 'ui_progress') {
+    const r = Progress.safeParse(tool.input);
+    return r.success && Number.isFinite(r.data.value) ? progressWidget(r.data) : null;
+  }
+  if (tool.name === 'ui_preview') {
+    const r = Preview.safeParse(tool.input);
+    return r.success && r.data.html.trim() !== '' ? previewWidget(r.data) : null;
+  }
   if (tool.name === 'ui_table') {
     const r = Table.safeParse(tool.input);
     if (!r.success) return null;
     const box = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 6, marginTop: 6 });
     if (r.data.title !== undefined && r.data.title !== '') box.append(new Gtk.Label({ label: r.data.title, cssClasses: ['heading'], xalign: 0 }));
     box.append(markdownTable(r.data.columns.map((c) => esc(c)), r.data.rows.map((row) => row.map((c) => esc(c)))));
-    return box;
+    return withTextToggle(box, tableText(r.data));
   }
   return null;
 }
 
 /** Appel d'outil d'affichage du plugin ui (rendu natif, toujours visible). */
-export const isUiTool = (name: string): boolean => ['ui_chart', 'ui_table', 'ui_stats', 'ui_diff', 'ui_image'].includes(name);
+export const isUiTool = (name: string): boolean => ['ui_chart', 'ui_table', 'ui_stats', 'ui_diff', 'ui_image', 'ui_timeline', 'ui_tree', 'ui_notify', 'ui_progress', 'ui_preview'].includes(name);
