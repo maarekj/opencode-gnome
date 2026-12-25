@@ -3,6 +3,8 @@
 // conversation à la place de la ligne d'outil générique. Entrée invalide : rendu générique.
 import Adw from 'gi://Adw?version=1';
 import Gdk from 'gi://Gdk?version=4.0';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import type cairo from 'cairo';
 import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
@@ -10,6 +12,8 @@ import PangoCairo from 'gi://PangoCairo';
 import * as z from 'zod/mini';
 import type { ToolCall } from '../shared/conversation.ts';
 import { esc } from '../shared/format.ts';
+import { loadTexture, openPreview } from './Attachments.tsx';
+import { createDiffView } from './DiffView.ts';
 import { markdownTable } from './Markdown.tsx';
 
 const Serie = z.object({ name: z.optional(z.string()), values: z.array(z.number()) });
@@ -24,6 +28,16 @@ const Table = z.object({
   columns: z.array(z.string()),
   rows: z.array(z.array(z.string())),
 });
+const Stat = z.object({
+  label: z.string(),
+  value: z.string(),
+  trend: z.optional(z.enum(['up', 'down', 'flat'])),
+  good: z.optional(z.boolean()),
+  detail: z.optional(z.string()),
+});
+const Stats = z.object({ title: z.optional(z.string()), stats: z.array(Stat) });
+const Diff = z.object({ title: z.optional(z.string()), path: z.optional(z.string()), diff: z.string() });
+const ImageInput = z.object({ title: z.optional(z.string()), path: z.string() });
 type ChartData = z.output<typeof Chart>;
 
 /** Palette GNOME (accent en tête), identique en clair et en sombre. */
@@ -368,11 +382,127 @@ function chartWidget(d: ChartData): Gtk.Widget {
   return box;
 }
 
+const TREND = { up: '↗', down: '↘', flat: '→' } as const;
+
+/** Enveloppe un rendu avec la bascule « valeurs en texte » (copiable), comme le graphique. */
+function withTextToggle(body: Gtk.Widget, text: string): Gtk.Widget {
+  const box = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 4 });
+  const stack = new Gtk.Stack({ transitionType: Gtk.StackTransitionType.CROSSFADE, vhomogeneous: false });
+  stack.add_named(body, 'widget');
+  stack.add_named(new Gtk.Label({ label: text, xalign: 0, selectable: true, wrap: true, wrapMode: Pango.WrapMode.WORD_CHAR, cssClasses: ['monospace'] }), 'text');
+  box.append(stack);
+  const toggle = new Gtk.ToggleButton({
+    iconName: 'text-x-generic-symbolic',
+    tooltipText: 'Afficher les valeurs en texte (copiable)',
+    halign: Gtk.Align.END,
+    cssClasses: ['flat', 'circular', 'dim-label'],
+  });
+  toggle.connect('toggled', () => {
+    stack.visibleChildName = toggle.active ? 'text' : 'widget';
+  });
+  box.append(toggle);
+  return box;
+}
+
+/** Rendu texte des tuiles (bascule « texte ») — même forme que le fallback du plugin. */
+function statsText(d: z.output<typeof Stats>): string {
+  const lines = d.stats.map((st) => `- ${st.label} : ${st.value}${st.trend === undefined ? '' : ` ${TREND[st.trend]}`}${st.detail === undefined || st.detail === '' ? '' : ` (${st.detail})`}`);
+  return [d.title ?? '', ...lines].filter((l) => l !== '').join('\n');
+}
+
+/** Tuiles de chiffres clés : valeur en grand, libellé, tendance colorée, détail. */
+function statsWidget(d: z.output<typeof Stats>): Gtk.Widget {
+  const box = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 6, marginTop: 6 });
+  if (d.title !== undefined && d.title !== '') box.append(new Gtk.Label({ label: d.title, cssClasses: ['heading'], xalign: 0 }));
+  const flow = new Gtk.FlowBox({ selectionMode: Gtk.SelectionMode.NONE, columnSpacing: 10, rowSpacing: 10, maxChildrenPerLine: 5, homogeneous: true, halign: Gtk.Align.START });
+  for (const st of d.stats) {
+    const tile = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 2, cssClasses: ['card'], marginTop: 2, widthRequest: 150 });
+    tile.update_property([Gtk.AccessibleProperty.LABEL], [`${st.label} : ${st.value}${st.trend === undefined ? '' : ` ${TREND[st.trend]}`}`]);
+    const value = new Gtk.Box({ spacing: 6, halign: Gtk.Align.CENTER, marginTop: 10 });
+    value.append(new Gtk.Label({ label: st.value, cssClasses: ['title-2'] }));
+    if (st.trend !== undefined) {
+      const css = st.good === undefined ? ['dim-label'] : st.good ? ['success'] : ['error'];
+      value.append(new Gtk.Label({ label: TREND[st.trend], cssClasses: ['title-3', ...css], valign: Gtk.Align.CENTER }));
+    }
+    tile.append(value);
+    tile.append(new Gtk.Label({ label: st.label, halign: Gtk.Align.CENTER, ellipsize: Pango.EllipsizeMode.END, maxWidthChars: 24, tooltipText: st.label, cssClasses: ['dim-label', 'caption'] }));
+    const detail = st.detail ?? '';
+    tile.append(new Gtk.Label({ label: detail, visible: detail !== '', halign: Gtk.Align.CENTER, ellipsize: Pango.EllipsizeMode.END, maxWidthChars: 26, tooltipText: detail, cssClasses: ['dim-label', 'caption'], marginBottom: 10 }));
+    flow.append(tile);
+  }
+  box.append(flow);
+  return withTextToggle(box, statsText(d));
+}
+
+/** Diff proposé par l'agent : coloré comme la fenêtre git, construit au dépliage (déplié d'office). */
+function diffWidget(d: z.output<typeof Diff>): Gtk.Widget {
+  const box = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 6, marginTop: 6 });
+  const head = d.title ?? (d.path === undefined ? '' : `Diff proposé — ${d.path}`);
+  if (head !== '') box.append(new Gtk.Label({ label: head, cssClasses: ['heading'], xalign: 0, ellipsize: Pango.EllipsizeMode.MIDDLE, tooltipText: head }));
+  const frame = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, cssClasses: ['diff-frame'], overflow: Gtk.Overflow.HIDDEN });
+  const view = createDiffView({ inline: true });
+  frame.append(view.widget);
+  view.show(d.path ?? '', d.diff);
+  box.append(frame);
+  return withTextToggle(box, [d.title ?? '', d.path ?? '', d.diff].filter((l) => l !== '').join('\n'));
+}
+
+/** Image locale : affichée si le fichier existe, sinon rendu générique. */
+function imageWidget(d: z.output<typeof ImageInput>): Gtk.Widget | null {
+  if (!GLib.file_test(d.path, GLib.FileTest.IS_REGULAR)) return null;
+  const box = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 6, marginTop: 6 });
+  if (d.title !== undefined && d.title !== '') box.append(new Gtk.Label({ label: d.title, cssClasses: ['heading'], xalign: 0 }));
+  const url = Gio.File.new_for_path(d.path).get_uri();
+  const name = GLib.path_get_basename(d.path);
+  // clé de cache avec la date du fichier : une image régénérée au même chemin n'affiche pas
+  // l'ancienne version (revue #196)
+  let mtime = 0;
+  try {
+    mtime = Gio.File.new_for_path(d.path).query_info('time::modified', Gio.FileQueryInfoFlags.NONE, null).get_attribute_uint64('time::modified');
+  } catch {
+    // fichier illisible : clé sans mtime
+  }
+  const cacheKey = `${url}@${mtime}`;
+  // un bouton plat : clic fiable (et action d'accessibilité) -> aperçu en modale, avec son
+  // bouton « ouvrir avec l'application par défaut »
+  const button = new Gtk.Button({ halign: Gtk.Align.START, cssClasses: ['flat', 'message-attachment'], tooltipText: `${d.path}\nClic : aperçu` });
+  button.update_property([Gtk.AccessibleProperty.LABEL], [`Image : ${d.title ?? name}`]);
+  button.connect('clicked', () => openPreview(button, { filename: name, url }, cacheKey));
+  button.child = new Gtk.Label({ label: name, cssClasses: ['dim-label'] });
+  // texture chargée en asynchrone, taille exacte au ratio (bornée 360 de haut, 560 de large)
+  void loadTexture(url, cacheKey).then((texture) => {
+    if (texture === null) return null;
+    const ratio = texture.get_width() / Math.max(1, texture.get_height());
+    let height = Math.min(360, Math.max(24, texture.get_height()));
+    let width = Math.round(height * ratio);
+    if (width > 560) {
+      width = 560;
+      height = Math.round(width / ratio);
+    }
+    button.child = new Gtk.Picture({ paintable: texture, contentFit: Gtk.ContentFit.CONTAIN, canShrink: true, widthRequest: width, heightRequest: height });
+    return null;
+  });
+  box.append(button);
+  return box;
+}
+
 /** Widget natif d'un appel d'outil `ui_*` terminé ; null si l'entrée est invalide (rendu générique). */
 export function uiToolWidget(tool: ToolCall): Gtk.Widget | null {
   if (tool.name === 'ui_chart') {
     const r = Chart.safeParse(tool.input);
     return r.success ? chartWidget(r.data) : null;
+  }
+  if (tool.name === 'ui_stats') {
+    const r = Stats.safeParse(tool.input);
+    return r.success && r.data.stats.length > 0 ? statsWidget(r.data) : null;
+  }
+  if (tool.name === 'ui_diff') {
+    const r = Diff.safeParse(tool.input);
+    return r.success && r.data.diff.trim() !== '' ? diffWidget(r.data) : null;
+  }
+  if (tool.name === 'ui_image') {
+    const r = ImageInput.safeParse(tool.input);
+    return r.success ? imageWidget(r.data) : null;
   }
   if (tool.name === 'ui_table') {
     const r = Table.safeParse(tool.input);
@@ -386,4 +516,4 @@ export function uiToolWidget(tool: ToolCall): Gtk.Widget | null {
 }
 
 /** Appel d'outil d'affichage du plugin ui (rendu natif, toujours visible). */
-export const isUiTool = (name: string): boolean => name === 'ui_chart' || name === 'ui_table';
+export const isUiTool = (name: string): boolean => ['ui_chart', 'ui_table', 'ui_stats', 'ui_diff', 'ui_image'].includes(name);

@@ -72,6 +72,74 @@ export default {
         execute: async (input) => ({ content: chartText(input) }),
       });
       editor.add({
+        name: 'stats',
+        description:
+          "Affiche des chiffres clés à l'utilisateur, en tuiles : valeur mise en avant, libellé, tendance optionnelle (up / down / flat) et détail. Pour des indicateurs (KPI, résultats de tests, mesures), pas pour des séries (ui_chart).",
+        input: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', description: 'titre affiché au-dessus' },
+            stats: {
+              type: 'array',
+              minItems: 1,
+              items: {
+                type: 'object',
+                properties: {
+                  label: { type: 'string', description: 'libellé sous la valeur' },
+                  value: { type: 'string', description: 'valeur affichée en grand (ex. « 42 », « 180 ms », « 98 % »)' },
+                  trend: { type: 'string', enum: ['up', 'down', 'flat'], description: 'tendance (flèche)' },
+                  good: { type: 'boolean', description: 'la tendance est une bonne nouvelle (vert) ou non (rouge) ; absent : neutre' },
+                  detail: { type: 'string', description: 'précision discrète (ex. « vs 52 hier »)' },
+                },
+                required: ['label', 'value'],
+                additionalProperties: false,
+              },
+            },
+          },
+          required: ['stats'],
+          additionalProperties: false,
+        },
+        options: { namespace: 'ui', codemode: false },
+        execute: async (input) => {
+          const arrow = { up: '↗', down: '↘', flat: '→' };
+          const lines = (Array.isArray(input.stats) ? input.stats : []).map((s) => `- ${s.label} : ${s.value}${s.trend ? ` ${arrow[s.trend] ?? ''}` : ''}${s.detail ? ` (${s.detail})` : ''}`);
+          return { content: [input.title ?? '', ...lines].filter((l) => l !== '').join('\n') };
+        },
+      });
+      editor.add({
+        name: 'diff',
+        description:
+          "Montre un diff unifié à l'utilisateur (coloré, comme la fenêtre git) SANS l'appliquer : pour proposer un changement, illustrer un correctif. `path` : fichier concerné ; `diff` : le diff unifié (lignes @@, + et -).",
+        input: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', description: 'titre affiché au-dessus' },
+            path: { type: 'string', description: 'chemin du fichier concerné' },
+            diff: { type: 'string', description: 'diff unifié (@@, +, -)' },
+          },
+          required: ['diff'],
+          additionalProperties: false,
+        },
+        options: { namespace: 'ui', codemode: false },
+        execute: async (input) => ({ content: [input.title ?? '', input.path ?? '', input.diff].filter((l) => l !== '').join('\n') }),
+      });
+      editor.add({
+        name: 'image',
+        description:
+          "Affiche une image locale à l'utilisateur dans la conversation (capture, schéma, image générée). `path` : chemin absolu d'un fichier image existant.",
+        input: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', description: 'titre affiché au-dessus' },
+            path: { type: 'string', description: "chemin absolu de l'image" },
+          },
+          required: ['path'],
+          additionalProperties: false,
+        },
+        options: { namespace: 'ui', codemode: false },
+        execute: async (input) => ({ content: `[image : ${input.path}]${input.title ? ` — ${input.title}` : ''}` }),
+      });
+      editor.add({
         name: 'table',
         description:
           "Affiche un tableau de données à l'utilisateur. `columns` : les en-têtes ; `rows` : les lignes (cellules texte, alignées sur les colonnes).",

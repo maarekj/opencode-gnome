@@ -11,6 +11,8 @@ import type { Attachment } from '../shared/schemas.ts';
 import { intercepted } from '../shared/sandbox.ts';
 
 Gio._promisify(Gio.File.prototype, 'load_contents_async', 'load_contents_finish');
+// décodage des images `file://` (ui_image, #196) : sans cette promisification, l'await ne se résout jamais
+Gio._promisify(Gio.File.prototype, 'read_async', 'read_finish');
 Gio._promisify(Gio.File.prototype, 'query_info_async', 'query_info_finish');
 Gio._promisify(Gio.File.prototype, 'replace_contents_bytes_async', 'replace_contents_finish');
 Gio._promisify(Gdk.Clipboard.prototype, 'read_texture_async', 'read_texture_finish');
@@ -106,12 +108,12 @@ async function decode(url: string): Promise<Gdk.Texture | null> {
   }
 }
 
-export function loadTexture(url: string): Promise<Gdk.Texture | null> {
-  const cached = textures.get(url);
+export function loadTexture(url: string, cacheKey = url): Promise<Gdk.Texture | null> {
+  const cached = textures.get(cacheKey);
   if (cached !== undefined) return cached;
   if (textures.size > 100) textures.clear();
   const promise = decode(url);
-  textures.set(url, promise);
+  textures.set(cacheKey, promise);
   return promise;
 }
 
@@ -134,9 +136,9 @@ async function launch(parent: Gtk.Widget, a: { mime?: string | undefined; filena
   await new Gtk.FileLauncher({ file }).launch(root instanceof Gtk.Window ? root : null, null);
 }
 
-/** Aperçu d'une image dans un dialogue. */
-export function openPreview(parent: Gtk.Widget, a: { mime?: string | undefined; filename?: string | undefined; url: string }): void {
-  void loadTexture(a.url).then((texture) => {
+/** Aperçu d'une image dans un dialogue. `cacheKey` : clé de cache (mtime pour les fichiers, #196). */
+export function openPreview(parent: Gtk.Widget, a: { mime?: string | undefined; filename?: string | undefined; url: string }, cacheKey?: string): void {
+  void loadTexture(a.url, cacheKey ?? a.url).then((texture) => {
     if (texture !== null) showPreview(parent, a, texture);
     return texture;
   });

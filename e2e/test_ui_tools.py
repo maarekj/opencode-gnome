@@ -1,8 +1,14 @@
-"""Outils d'affichage du plugin ui (#193) : graphique et tableau rendus nativement."""
+"""Outils d'affichage du plugin ui (#193, #196) : graphique, tableau, stats, diff, image."""
+
+import base64
+import pathlib
 
 from conftest import wait_until
 
 DIR = '/tmp/opencode-fake/ui'
+
+# PNG 1×1 rouge
+PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==')
 
 CHART = {
     'kind': 'bars',
@@ -48,6 +54,52 @@ def ui_scenario() -> dict:
             {'type': 'idle', 'id': 'm3', 'time': {'created': 1792900002000}, 'outcome': 'succeeded'},
         ]},
     }
+
+
+STATS = {'title': 'Synthèse des tests', 'stats': [
+    {'label': 'tests passés', 'value': '226', 'trend': 'up', 'good': True, 'detail': 'vs 223 hier'},
+    {'label': 'p95', 'value': '180 ms', 'trend': 'down', 'good': True},
+]}
+DIFF = {'title': 'Correctif proposé', 'path': 'src/mod.ts', 'diff': '@@ -1,2 +1,2 @@\n-const port = 8080;\n+const port = 9090;\n context;'}
+
+
+def ui196_scenario() -> dict:
+    sc = ui_scenario()
+    sc['messages']['ses_ui'][1]['content'][2:2] = [
+        tool('call_stats', 'ui_stats', STATS, 'stats'),
+        tool('call_diff', 'ui_diff', DIFF, 'diff'),
+        tool('call_img', 'ui_image', {'title': 'Capture', 'path': f'{DIR}/img.png'}, 'image'),
+    ]
+    return sc
+
+
+def test_stats_diff_et_image(run_app):
+    """#196 : tuiles de stats, diff coloré et image locale rendus nativement."""
+    pathlib.Path(DIR).mkdir(parents=True, exist_ok=True)
+    (pathlib.Path(DIR) / 'img.png').write_bytes(PNG)
+    _, app = run_app(ui196_scenario(), '--session', 'ses_ui')
+    # stats : titre, valeur en grand, tendance et détail
+    app.find('label', 'Synthèse des tests')
+    app.find('label', '226')
+    app.find('label', 'vs 223 hier')
+    # diff : en-tête et contenu coloré (vieux / nouveau port visibles)
+    app.find('label', 'Correctif proposé')
+    assert app.text_visible('const port = 9090;')
+    # image : titre et dessin accessible
+    app.find('label', 'Capture')
+    app.find(None, contains='Image : Capture')
+    # bascule texte des stats (#196) ; [0] est celle du graphique
+    app.all('toggle button', 'Afficher les valeurs en texte (copiable)')[1].doActionNamed('click')
+    assert app.text_visible('- tests passés : 226 ↗ (vs 223 hier)')
+
+
+def test_clic_image_ouvre_apercu(run_app):
+    pathlib.Path(DIR).mkdir(parents=True, exist_ok=True)
+    (pathlib.Path(DIR) / 'img.png').write_bytes(PNG)
+    _, app = run_app(ui196_scenario(), '--session', 'ses_ui')
+    app.click(None, contains='Image : Capture')
+    # l'aperçu est ouvert (bouton d'ouverture de son en-tête), pas seulement le libellé de repli
+    app.find('button', "Ouvrir avec l'application par défaut")
 
 
 def test_graphique_et_tableau_natifs(run_app):
