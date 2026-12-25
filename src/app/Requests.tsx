@@ -7,6 +7,7 @@ import Pango from 'gi://Pango';
 import { esc } from '../shared/format.ts';
 import type { ToolCall } from '../shared/conversation.ts';
 import type { FormAnswer, FormField, FormV2, PermissionV2 } from '../shared/v2/schemas.ts';
+import { openAnnotateWindow } from './AnnotateWindow.tsx';
 import { openUri } from './OpenFolder.ts';
 import { linkedLabel } from './Links.ts';
 import { ShellCommand } from './ShellCommand.ts';
@@ -182,7 +183,54 @@ function shown(f: FormField, values: (key: string) => unknown): boolean {
 }
 
 /** Formulaire (questions de l'agent) : un bloc par champ, « Répondre » / « Ignorer ». */
+/** L'agent soumet un texte à annotation (outil ui_annotate, #202) : la fenêtre d'annotation répond au formulaire. */
+function AnnotateCard({ request, actions, text }: { request: FormV2; actions: RequestActions; text: string }): JSX.Element {
+  const lines = text.trim().split('\n');
+  const firstLines = lines.slice(0, 3).join('\n') + (lines.length > 3 ? '\n…' : '');
+  let card: Gtk.Widget | null = null;
+  return (
+    <Gtk.Box
+      orientation={Gtk.Orientation.VERTICAL}
+      spacing={10}
+      cssClasses={['card', 'request', 'question']}
+      $={(self: Gtk.Box) => {
+        card = self;
+      }}
+    >
+      <Gtk.Label label={request.title} xalign={0} wrap cssClasses={['title-4']} />
+      <Gtk.Label label="L'agent attend tes annotations sur ce texte avant de continuer." xalign={0} wrap cssClasses={['dim-label']} />
+      <Gtk.Label label={firstLines} xalign={0} wrap cssClasses={['dim-label', 'caption', 'monospace']} />
+      <Gtk.Box spacing={6} halign={Gtk.Align.END}>
+        <Gtk.Button label="Ignorer" onClicked={() => answerOnce(() => card, () => actions.rejectQuestion(request.id))} />
+        <Gtk.Button
+          label="Annoter…"
+          cssClasses={['suggested-action']}
+          onClicked={(self: Gtk.Button) =>
+            openAnnotateWindow(self, {
+              title: request.title,
+              text,
+              send: async (prompt) => {
+                // même protection que answerOnce : carte désactivée dès l'envoi, pas de double réponse (#85)
+                if (card === null || !card.sensitive) throw new Error('déjà répondu');
+                card.sensitive = false;
+                const ok = await actions.replyQuestion(request.id, { annotations: prompt });
+                if (!ok) {
+                  card.sensitive = true;
+                  throw new Error('réponse refusée');
+                }
+              },
+            })
+          }
+        />
+      </Gtk.Box>
+    </Gtk.Box>
+  );
+}
+
 export function QuestionCard({ request, actions }: { request: FormV2; actions: RequestActions }): JSX.Element {
+  // annotation demandée par l'agent : fenêtre dédiée plutôt qu'un champ texte (#202)
+  const annotateText = request.metadata?.['kind'] === 'opencode-gnome.annotate' && typeof request.metadata['text'] === 'string' ? request.metadata['text'] : null;
+  if (annotateText !== null) return AnnotateCard({ request, actions, text: annotateText });
   let card: Gtk.Widget | null = null;
   // formulaire « fichier / dossier » du plugin ui (#199) : sélecteur natif en plus du champ
   const fileKind = request.metadata?.['kind'] === 'opencode-gnome.file' ? (request.metadata['select'] === 'folder' ? 'folder' : 'file') : null;

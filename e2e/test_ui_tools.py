@@ -245,3 +245,31 @@ def test_annoter_un_message(run_app):
     app.find('label', 'Commentaire général')
     app.key('Escape')
     wait_until(lambda: not app.has('label', 'Commentaire général'), 5, 'fenêtre fermée')
+
+
+def test_annotation_demandee_par_l_agent(run_app):
+    """#202 : ui_annotate = carte dédiée → fenêtre d'annotation → réponse au formulaire."""
+    sc = ui_scenario()
+    sc['messages']['ses_ui'][1]['content'].append({
+        'type': 'tool', 'id': 'call_ann', 'name': 'ui_annotate',
+        'state': {'status': 'running', 'input': {'title': 'Plan de refonte', 'text': 'Étape 1 : extraire le module.\nÉtape 2 : migrer les tests.'}, 'metadata': {}},
+        'time': {'created': 1792900001500},
+    })
+    sc['forms'] = [{
+        'id': 'frm_ann', 'sessionID': 'ses_ui', 'title': 'Plan de refonte',
+        'metadata': {'tool': {'id': 'call_ann'}, 'kind': 'opencode-gnome.annotate', 'text': 'Étape 1 : extraire le module.\nÉtape 2 : migrer les tests.'},
+        'fields': [{'key': 'annotations', 'type': 'string', 'required': True}],
+    }]
+    fake, app = run_app(sc, '--session', 'ses_ui')
+    # carte dédiée à la place de l'appel d'outil
+    app.find('label', "L'agent attend tes annotations sur ce texte avant de continuer.")
+    app.click('button', 'Annoter…')
+    # fenêtre d'annotation : commentaire général tapé puis envoyé
+    app.find('label', 'Annotations')
+    general = app.find('label', 'Commentaire général').parent.findChild(lambda n: n.roleName == 'text', retry=False)
+    general.text = 'Inverse les deux étapes.'
+    send = app.find('button', 'Envoyer')
+    wait_until(lambda: send.sensitive, 5, 'bouton Envoyer actif')
+    send.doActionNamed('click')
+    req = fake.wait_request('POST', '/api/session/ses_ui/form/frm_ann/reply')
+    assert 'Inverse les deux étapes.' in req['body']['answer']['annotations']

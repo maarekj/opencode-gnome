@@ -14,7 +14,7 @@ export interface AnnotateSource {
   /** texte (markdown source) du message à annoter */
   readonly text: string;
   readonly send: (prompt: string) => Promise<void>;
-  readonly toast: (message: string) => void;
+  readonly toast?: (message: string) => void;
 }
 
 /** Ouvre la fenêtre d'annotation sur un message. */
@@ -102,13 +102,13 @@ export function openAnnotateWindow(parent: Gtk.Widget, source: AnnotateSource): 
     source
       .send(prompt)
       .then(() => {
-        source.toast(`Annotations envoyées (${annotations.length})`);
+        source.toast?.(`Annotations envoyées (${annotations.length})`);
         win.close();
         return null;
       })
       .catch((e: unknown) => {
         sendBtn.sensitive = true;
-        source.toast(`Envoi impossible : ${e instanceof Error ? e.message : String(e)}`);
+        source.toast?.(`Envoi impossible : ${e instanceof Error ? e.message : String(e)}`);
       });
   });
 

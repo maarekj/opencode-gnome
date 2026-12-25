@@ -280,6 +280,32 @@ export default {
         },
       });
       editor.add({
+        name: 'annotate',
+        description:
+          "Soumet un texte (plan, proposition, brouillon) à l'annotation de l'utilisateur et ATTEND ses retours : dans opencode-gnome il commente des passages dans une fenêtre dédiée ; ailleurs il répond en texte libre. Renvoie ses annotations. À utiliser avant d'exécuter un plan important.",
+        input: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', description: 'ce qui est soumis (« Plan de migration »)' },
+            text: { type: 'string', description: 'le texte à annoter (markdown bienvenu)' },
+          },
+          required: ['text'],
+          additionalProperties: false,
+        },
+        options: { namespace: 'ui', codemode: false },
+        execute: async (input, context) => {
+          const form = await ctx.session.form.create({
+            sessionID: context.sessionID,
+            title: input.title ?? 'Annoter la proposition',
+            metadata: { tool: { id: context.id }, kind: 'opencode-gnome.annotate', text: input.text },
+            fields: [{ key: 'annotations', type: 'string', title: input.title ?? 'Annoter la proposition', description: 'Tes retours sur le texte proposé', required: true }],
+          });
+          const answer = await waitForm(ctx, context.sessionID, form.id, context.signal);
+          if (answer === null) return { content: "L'utilisateur a annulé l'annotation." };
+          return { content: String(answer['annotations']) };
+        },
+      });
+      editor.add({
         name: 'file',
         description:
           "Demande un fichier ou un dossier à l'utilisateur (sélecteur natif dans opencode-gnome, chemin tapé ailleurs) et ATTEND sa réponse. Renvoie le chemin choisi.",
