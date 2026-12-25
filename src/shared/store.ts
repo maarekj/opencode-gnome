@@ -10,7 +10,9 @@ import { appProject, Project as ProjectV2, ShellInfo } from './v2/schemas.ts';
 import * as z from 'zod/mini';
 
 const ShellCreated = z.object({ info: ShellInfo });
-const ShellRef = z.object({ id: z.string() });
+const ShellRef = z.object({ id: z.string(), status: z.nullish(z.string()), exit: z.nullish(z.number()) });
+/** fins de commandes gardées (bandeau des tâches de fond, #197) */
+const MAX_SHELL_ENDS = 100;
 
 /** Événement v2 d'une session, transmis aux conversations ouvertes (#171). */
 export interface SessionEventV2 {
@@ -520,7 +522,12 @@ export class Store {
       case 'shell.exited':
       case 'shell.deleted': {
         const id = ShellRef.safeParse(data);
-        if (id.success && this.#shells.delete(id.data.id)) this.#shellsChanged();
+        if (!id.success) return;
+        if (type === 'shell.exited') {
+          this.#shellEnds.set(id.data.id, { status: id.data.status ?? 'exited', exit: id.data.exit ?? undefined, at: created });
+          for (const old of [...this.#shellEnds.keys()].slice(0, -MAX_SHELL_ENDS)) this.#shellEnds.delete(old);
+        }
+        if (this.#shells.delete(id.data.id)) this.#shellsChanged();
         return;
       }
       case 'project.updated': {
@@ -576,9 +583,11 @@ export class Store {
     if (this.#shells.delete(id)) this.#shellsChanged();
   }
 
-  /** Commandes en cours d'une session. */
-  sessionShells(sessionID: string): ShellInfo[] {
-    return this.shells().filter((s) => s.metadata['sessionID'] === sessionID);
+  readonly #shellEnds = new Map<string, { readonly status: string; readonly exit: number | undefined; readonly at: number }>();
+
+  /** Fin d'une commande (état, code de sortie, date), si elle a été reçue. */
+  shellEnd(id: string): { readonly status: string; readonly exit: number | undefined; readonly at: number } | undefined {
+    return this.#shellEnds.get(id);
   }
 
   /** Activité récente : la session remonte en tête de son projet. */

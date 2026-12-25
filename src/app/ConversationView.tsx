@@ -178,7 +178,7 @@ function ToolDetails({ tool }: { tool: ToolCall }): JSX.Element {
   const input = tool.input;
   const command = field(input, 'command');
   // arrière-plan : pas le message technique d'OpenCode ; la sortie arrive à la fin de la commande
-  const output = backgroundShell(tool) ? "Lancée en arrière-plan : suivie dans « commandes en cours » (en-tête), résultat à la fin de la commande." : tool.output;
+  const output = backgroundShell(tool) ? "Lancée en arrière-plan : suivie dans « tâches de fond » (au-dessus de la saisie), résultat à la fin de la commande." : tool.output;
   const error = tool.error ?? '';
   return (
     <Gtk.Box orientation={Gtk.Orientation.VERTICAL} spacing={6} marginTop={6} marginStart={28}>
@@ -993,10 +993,7 @@ export function ConversationView({
   revealer,
   active,
   working,
-  workingDetail,
 }: {
-  /** détail sous le spinner (tâches de fond en cours, #184) */
-  workingDetail?: Accessor<string> | undefined;
   /** l'agent travaille : spinner centré après le dernier message (#180) */
   working?: Accessor<boolean> | undefined;
   /** page affichée (markdown en direct suspendu sinon) */
@@ -1297,12 +1294,6 @@ export function ConversationView({
             tooltipText="L'agent travaille…"
             cssClasses={['working-spinner']}
             $={(self: Adw.Spinner) => self.update_property([Gtk.AccessibleProperty.LABEL], ["L'agent travaille…"])}
-          />
-          <Gtk.Label
-            label={workingDetail ?? ''}
-            visible={workingDetail === undefined ? false : createComputed(() => (working?.() ?? false) && workingDetail() !== '')}
-            halign={Gtk.Align.CENTER}
-            cssClasses={['dim-label', 'caption']}
           />
         </Gtk.Box>
       </Adw.Clamp>

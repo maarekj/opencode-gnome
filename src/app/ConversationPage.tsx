@@ -5,7 +5,8 @@ import Gtk from 'gi://Gtk?version=4.0';
 import { createComputed, createMemo, createRoot, createState } from 'gnim';
 import { Conversation } from '../shared/conversation.ts';
 import type { Settings } from '../shared/settings.ts';
-import { shellsButton } from './ShellsButton.ts';
+import { backgroundBar } from './BackgroundBar.ts';
+import { subagentTitle } from '../shared/backgroundtasks.ts';
 import { isWorking, prettyPath, type Activity, type Store } from '../shared/store.ts';
 import { errorMessage } from '../shared/errors.ts';
 import { gitStatus, type GitStatus } from '../shared/git.ts';
@@ -134,9 +135,7 @@ export function createConversationPage(opts: {
     });
     const title = view((v) => {
       if (v === null || v.session.title === '') return child ? 'Sous-agent' : 'Session';
-      // « Description (@explore subagent) » -> « @explore · Description »
-      const m = /^(.*) \(@(\S+) subagent\)$/u.exec(v.session.title);
-      return m === null ? v.session.title : `@${m[2] ?? ''} · ${m[1] ?? ''}`;
+      return subagentTitle(v.session.title);
     });
     // état git du dossier de la session, relu à chaque modification de fichiers, fin de tour ou retour sur la fenêtre
     const [gitState, setGitState] = createState<GitStatus | null>(null);
@@ -173,8 +172,8 @@ export function createConversationPage(opts: {
     });
     // tâches de fond seules : l'agent ne travaille pas lui-même (rien à interrompre, #184)
     const busy = view((v) => v !== null && v.activity !== 'idle' && v.activity !== 'background');
-    /** l'agent travaille (pas en attente d'une réponse) : spinner en fin de conversation (#180) */
-    const working = view((v) => v !== null && isWorking(v.activity));
+    /** l'agent travaille (ni réponse ni tâches de fond attendues : bandeau, #197) : spinner en fin de conversation (#180) */
+    const working = view((v) => v !== null && v.activity !== 'background' && isWorking(v.activity));
     // messages annulés par /undo (ici ou dans la TUI) : masqués jusqu'au prochain prompt
     const revert = view((v) => v?.session.revert?.messageID ?? null);
     conversation.setRevert(revert.peek());
@@ -353,7 +352,6 @@ export function createConversationPage(opts: {
               onClicked={(self: Gtk.Button) => openFolder(self, dir(), toast)}
             />
             <Gtk.Box $type="end">{IdeButton({ project: projectPath, settings, toast, directory: dir })}</Gtk.Box>
-            <Gtk.Box $type="end" $={(self: Gtk.Box) => self.append(shellsButton(store, sessionID, dir, toast))} />
           </Adw.HeaderBar>
           <Gtk.Box $type="top" visible={!child}>
             <ProjectBar project={projectPath} ctx={terminals} directory={dir} />
@@ -380,7 +378,6 @@ export function createConversationPage(opts: {
             revealed={revealed}
             active={active}
             working={working}
-            workingDetail={view((v) => (v?.activity === 'background' && v.background !== undefined ? `En attente des tâches de fond : ${v.background}` : ''))}
             actions={requestActions}
             showTools={showTools}
             maxWidth={settings.data((d) => d.maxWidth)}
@@ -413,6 +410,7 @@ export function createConversationPage(opts: {
             }}
           />
           <Gtk.Box orientation={Gtk.Orientation.VERTICAL}>
+            {backgroundBar({ store, sessionID, conversation, directory: dir, toast, active, openSubagent: opts.openSubagent })}
             {composer}
           </Gtk.Box>
           </Gtk.Box>

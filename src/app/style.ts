@@ -26,6 +26,21 @@ export const STYLESHEET = `
   opacity: 0.7;
 }
 
+.background-head {
+  padding: 6px 12px;
+  font-weight: normal;
+}
+.background-head:checked {
+  background: transparent;
+}
+.background-list {
+  border-top: 1px solid alpha(currentColor, 0.1);
+}
+.background-list > viewport > box,
+.background-list > box {
+  padding: 8px 8px 8px 12px;
+}
+
 .md-table {
   padding: 8px 12px;
 }

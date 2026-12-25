@@ -15,10 +15,6 @@ def data():
     return d
 
 
-def waiting_background(app) -> bool:
-    return app.has(None, contains='En attente des tâches de fond')
-
-
 def test_sous_agent_en_arriere_plan_garde_la_session_en_cours(run_app):
     _, app = run_app(data(), '--session', 'ses_a', settings={'openSessions': ['ses_a']})
     app.text_visible('Corriger le bug de connexion')
