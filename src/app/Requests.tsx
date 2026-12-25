@@ -238,7 +238,7 @@ const answersOf = (metadata: unknown): string[][] => {
 };
 
 /** Rappel replié d'un appel de l'outil `question` terminé : questions + réponses choisies. */
-export function AnsweredQuestions({ tool }: { tool: ToolCall }): JSX.Element {
+export function AnsweredQuestions({ tool, time }: { tool: ToolCall; /** heure de l'appel */ time: Gtk.Widget }): JSX.Element {
   const questions = questionsOf(tool.input);
   const answers = answersOf(tool.metadata);
   const rejected = tool.status === 'error';
@@ -255,6 +255,7 @@ export function AnsweredQuestions({ tool }: { tool: ToolCall }): JSX.Element {
           hexpand
           cssClasses={['dim-label']}
         />
+        {time}
       </Gtk.Box>
       <Gtk.Box orientation={Gtk.Orientation.VERTICAL} spacing={10} marginTop={8} marginStart={28}>
         {questions.map((q, i) => (

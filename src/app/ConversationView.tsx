@@ -8,7 +8,8 @@ import { createComputed, createRoot, createMemo, createState, onCleanup, With, t
 import { requestCall, stripImageMarkers, type Block, type Conversation, type Item, type ToolCall, type TurnInfo } from '../shared/conversation.ts';
 import type { Activity } from '../shared/store.ts';
 import { AttachmentView } from './Attachments.tsx';
-import { esc, fmtDuration, fmtFullDate, fmtStamp } from '../shared/format.ts';
+import { shellPlace } from '../shared/backgroundtasks.ts';
+import { esc, fmtDuration, fmtFullDate, fmtRun, fmtStamp } from '../shared/format.ts';
 import type { FormV2, PermissionV2 } from '../shared/v2/schemas.ts';
 import { readInfo, type ReadInfo } from '../shared/toolread.ts';
 import { createDiffView } from './DiffView.ts';
@@ -148,6 +149,50 @@ function Code({ text, css = [] }: { text: string; css?: string[] }): Gtk.Widget 
   return linkedLabel(text, { wrap: true, wrapMode: Pango.WrapMode.CHAR, cssClasses: ['monospace', 'tool-output', ...css] });
 }
 
+const isShell = (name: string): boolean => name === 'shell' || name === 'bash';
+
+const runTooltip = (start: number | undefined, end: number | undefined): string =>
+  [start === undefined || start <= 0 ? '' : `Début : ${fmtFullDate(start)}`, end === undefined ? '' : `Fin : ${fmtFullDate(end)}`].filter((x) => x !== '').join('\n');
+
+/**
+ * À droite de la ligne d'un outil : heure de début (date si ce n'est pas aujourd'hui) ; commande
+ * shell : durée en plus, en direct tant qu'elle tourne (#201).
+ */
+function ToolTime(t: ToolCall, conversation: Conversation): Gtk.Label {
+  const { end } = t.time;
+  const label = new Gtk.Label({ valign: Gtk.Align.CENTER, cssClasses: ['dim-label', 'caption', 'numeric', 'tool-time'] });
+  // passée en arrière-plan : l'outil rend la main aussitôt, sa durée n'est pas celle de la commande
+  const background = isShell(t.name) && shellPlace(t) === 'background';
+  const live = isShell(t.name) && t.status === 'running';
+  const update = (): void => {
+    // relu : la commande démarre après l'appel (permission attendue)
+    const start = conversation.startOf(t);
+    const took = !isShell(t.name) || background ? undefined : live ? Date.now() - start : end === undefined ? undefined : end - start;
+    label.label = fmtRun(start, took) + (background ? ' · arrière-plan' : '');
+    label.visible = start > 0;
+    label.tooltipText = runTooltip(start, background ? undefined : end);
+  };
+  update();
+  if (live) {
+    // la ligne est reconstruite à la fin de l'appel : la minuterie s'arrête avec l'ancienne
+    let timer = 0;
+    label.connect('map', () => {
+      update();
+      if (timer === 0) {
+        timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1000, () => {
+          update();
+          return GLib.SOURCE_CONTINUE;
+        });
+      }
+    });
+    label.connect('unmap', () => {
+      if (timer !== 0) GLib.source_remove(timer);
+      timer = 0;
+    });
+  }
+  return label;
+}
+
 function StatusIcon({ status }: { status: string }): JSX.Element {
   switch (status) {
     case 'streaming':
@@ -195,9 +240,9 @@ function ToolDetails({ tool }: { tool: ToolCall }): JSX.Element {
 }
 
 /** Appel `todowrite` / `todoread` : une ligne « Liste de tâches mise à jour · 3/7 », les tâches en détail. */
-function TodoToolLine({ tool: p, open }: { tool: ToolCall; open: Unfold }): JSX.Element {
+function TodoToolLine({ tool: p, open, conversation }: { tool: ToolCall; open: Unfold; conversation: Conversation }): JSX.Element {
   const todos = todosOfCall(p.input, p.metadata);
-  if (todos === null || p.status === 'error') return <ToolLine tool={p} open={open} generic />;
+  if (todos === null || p.status === 'error') return <ToolLine tool={p} open={open} conversation={conversation} generic />;
   const label = p.name === 'todoread' ? 'Liste de tâches consultée' : 'Liste de tâches mise à jour';
   return (
     <Gtk.Expander
@@ -210,6 +255,7 @@ function TodoToolLine({ tool: p, open }: { tool: ToolCall; open: Unfold }): JSX.
         <StatusIcon status={p.status} />
         <Gtk.Label label={label} cssClasses={['heading']} />
         <Gtk.Label label={todoSummary(todos)} ellipsize={Pango.EllipsizeMode.END} xalign={0} hexpand cssClasses={['dim-label']} />
+        {ToolTime(p, conversation)}
       </Gtk.Box>
       <Gtk.Box marginTop={6} marginStart={28}>
         <TodoRows todos={todos} />
@@ -250,7 +296,7 @@ function diffStat(patch: string): { add: string; del: string } {
  * Appel `edit` / `write` : chemin, décompte des lignes ajoutées / retirées et bouton pour ouvrir le
  * fichier ; déplié, le diff coloré (comme la fenêtre des fichiers modifiés), construit à la demande.
  */
-function EditToolLine({ tool: p, patch, open }: { tool: ToolCall; patch: string; open: Unfold }): JSX.Element {
+function EditToolLine({ tool: p, patch, open, conversation }: { tool: ToolCall; patch: string; open: Unfold; conversation: Conversation }): JSX.Element {
   const filePath = field(p.input, 'path') ?? field(p.input, 'filePath') ?? '';
   const stat = diffStat(patch);
   const body = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, marginTop: 6, marginStart: 28, cssClasses: ['diff-frame'], overflow: Gtk.Overflow.HIDDEN });
@@ -279,6 +325,7 @@ function EditToolLine({ tool: p, patch, open }: { tool: ToolCall; patch: string;
         <Gtk.Label label={stat.add} visible={stat.add !== ''} cssClasses={['caption', 'diff-stat', 'success']} />
         <Gtk.Label label={stat.del} visible={stat.del !== ''} cssClasses={['caption', 'diff-stat', 'error']} />
         <Gtk.Box hexpand />
+        {ToolTime(p, conversation)}
         <Gtk.Button
           iconName="document-open-symbolic"
           tooltipText="Ouvrir le fichier"
@@ -297,7 +344,7 @@ function EditToolLine({ tool: p, patch, open }: { tool: ToolCall; patch: string;
  * Appel `read` : chemin, plage lue et bouton pour ouvrir le fichier ; déplié, le contenu lu avec
  * ses numéros de ligne, construit à la demande.
  */
-function ReadToolLine({ tool: p, info, open }: { tool: ToolCall; info: ReadInfo; open: Unfold }): JSX.Element {
+function ReadToolLine({ tool: p, info, open, conversation }: { tool: ToolCall; info: ReadInfo; open: Unfold; conversation: Conversation }): JSX.Element {
   const body = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, marginTop: 6, marginStart: 28 });
   let built = false;
   const build = (): void => {
@@ -321,6 +368,7 @@ function ReadToolLine({ tool: p, info, open }: { tool: ToolCall; info: ReadInfo;
         <Gtk.Label label={toolSummary(p)} ellipsize={Pango.EllipsizeMode.MIDDLE} xalign={0} cssClasses={['dim-label', 'monospace']} />
         <Gtk.Label label={info.range} visible={info.range !== ''} cssClasses={['caption', 'dim-label']} />
         <Gtk.Box hexpand />
+        {ToolTime(p, conversation)}
         <Gtk.Button
           iconName={info.directory ? 'folder-open-symbolic' : 'document-open-symbolic'}
           tooltipText={info.directory ? 'Ouvrir le dossier' : 'Ouvrir le fichier'}
@@ -342,20 +390,27 @@ interface Unfold {
   value: boolean;
 }
 
-function ToolLine({ tool: p, open, generic = false }: { tool: ToolCall; open: Unfold; generic?: boolean }): JSX.Element {
+function ToolLine({ tool: p, open, conversation, generic = false }: { tool: ToolCall; open: Unfold; conversation: Conversation; generic?: boolean }): JSX.Element {
   // outils d'affichage du plugin ui (#193) : widget natif (graphique, tableau) à la place de la ligne
   if (!generic && isUiTool(p.name) && p.status === 'completed') {
     const widget = uiToolWidget(p);
-    if (widget !== null) return widget;
+    if (widget !== null) {
+      const time = ToolTime(p, conversation);
+      time.halign = Gtk.Align.END;
+      const box = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 4 });
+      box.append(widget);
+      box.append(time);
+      return box;
+    }
   }
-  if (!generic && (p.name === 'todowrite' || p.name === 'todoread')) return <TodoToolLine tool={p} open={open} />;
+  if (!generic && (p.name === 'todowrite' || p.name === 'todoread')) return <TodoToolLine tool={p} open={open} conversation={conversation} />;
   if (!generic && (p.name === 'edit' || p.name === 'write') && p.status !== 'error') {
     const patch = editPatch(p);
-    if (patch !== null) return <EditToolLine tool={p} patch={patch} open={open} />;
+    if (patch !== null) return <EditToolLine tool={p} patch={patch} open={open} conversation={conversation} />;
   }
   if (!generic && p.name === 'read' && p.status !== 'error') {
     const info = readInfo(p);
-    if (info !== null) return <ReadToolLine tool={p} info={info} open={open} />;
+    if (info !== null) return <ReadToolLine tool={p} info={info} open={open} conversation={conversation} />;
   }
   const waiting = p.name === 'question' && (p.status === 'running' || p.status === 'streaming');
   // détails (entrée, commande, sortie) construits au dépliage : la plupart des outils restent
@@ -387,6 +442,7 @@ function ToolLine({ tool: p, open, generic = false }: { tool: ToolCall; open: Un
           hexpand
           cssClasses={['dim-label', 'monospace']}
         />
+        {ToolTime(p, conversation)}
       </Gtk.Box>
       {body}
     </Gtk.Expander>
@@ -496,6 +552,13 @@ function SubagentCard({ tool, ctx }: { tool: Accessor<ToolCall>; ctx: FlowContex
             valign={Gtk.Align.CENTER}
             cssClasses={['waiting-badge']}
           />
+          <Gtk.Label
+            // résultat d'un sous-agent en arrière-plan (entrée à part) : heure de fin. Pas d'infobulle :
+            // elle remplacerait celle de la carte
+            label={tool((t) => (t.callID.startsWith('synthetic:') ? `fin ${fmtStamp(t.time.start)}` : fmtRun(t.time.start)))}
+            valign={Gtk.Align.CENTER}
+            cssClasses={['dim-label', 'caption', 'numeric', 'tool-time']}
+          />
           <Gtk.Image iconName="go-next-symbolic" valign={Gtk.Align.CENTER} cssClasses={['dim-label']} />
         </Gtk.Box>
       </Gtk.Button>
@@ -544,7 +607,7 @@ function ToolBlock({ tool, ctx }: { tool: Accessor<ToolCall>; ctx: FlowContext }
           pd === null ? (
             // Box intermédiaire : gnim ne gère pas les Fragments imbriqués (With dans With)
             <Gtk.Box orientation={Gtk.Orientation.VERTICAL}>
-              <With value={tool}>{(t: ToolCall) => (t.name === 'question' && (t.status === 'completed' || t.status === 'error') ? <AnsweredQuestions tool={t} /> : <ToolLine tool={t} open={open} />)}</With>
+              <With value={tool}>{(t: ToolCall) => (t.name === 'question' && (t.status === 'completed' || t.status === 'error') ? <AnsweredQuestions tool={t} time={ToolTime(t, ctx.conversation)} /> : <ToolLine tool={t} open={open} conversation={ctx.conversation} />)}</With>
             </Gtk.Box>
           ) : (
             RequestCard({ pending: pd, ctx })
@@ -699,10 +762,17 @@ function compactionLabel(i: Item): string {
 }
 
 /** Commande shell lancée par l'utilisateur (`!commande`) et sa sortie. */
-function ShellBlock({ item }: { item: Accessor<Item> }): JSX.Element {
+function ShellBlock({ item, conversation }: { item: Accessor<Item>; conversation: Conversation }): JSX.Element {
   const shell = item((i) => (i.kind === 'shell' ? i : null));
   const s0 = shell.peek();
   const command = s0?.command ?? '';
+  // résultat d'une commande en arrière-plan : début lu sur l'appel d'outil qui l'a lancée (s'il est chargé)
+  const span = createComputed((): { start: number | undefined; end: number | undefined } => {
+    const s = shell();
+    if (s === null || s.time.start !== undefined || s.shellID === undefined) return { start: s?.time.start, end: s?.time.end };
+    const launch = conversation.blocks().map((b) => b.item.peek()).find((i) => i.kind === 'tool' && i.tool.metadata['shellID'] === s.shellID);
+    return { start: launch?.kind === 'tool' ? conversation.startOf(launch.tool) : undefined, end: s.time.end };
+  });
   return (
     <Gtk.Box orientation={Gtk.Orientation.VERTICAL} spacing={6} cssClasses={['tool-call']}>
       {ShellCommand(command) ?? <Code text={`$ ${command}`} />}
@@ -711,6 +781,12 @@ function ShellBlock({ item }: { item: Accessor<Item> }): JSX.Element {
           sh === null || sh.output === '' ? <Gtk.Box /> : ScrolledOutput(truncate(sh.output), sh.exit === undefined || sh.exit === 0 ? [] : ['error'])
         }
       </With>
+      <Gtk.Label
+        label={span(({ start, end }) => (start === undefined && end !== undefined ? `fin ${fmtStamp(end)}` : fmtRun(start, start === undefined || end === undefined ? undefined : end - start)))}
+        tooltipText={span(({ start, end }) => runTooltip(start, end))}
+        halign={Gtk.Align.END}
+        cssClasses={['dim-label', 'caption', 'numeric', 'tool-time']}
+      />
     </Gtk.Box>
   );
 }
@@ -787,7 +863,7 @@ function BlockView({ block, ctx }: { block: Block; ctx: FlowContext }): Gtk.Widg
       widget = <Gtk.Label label={text(block.item)} xalign={0} wrap selectable cssClasses={['error']} />;
       break;
     case 'shell':
-      widget = <ShellBlock item={block.item} />;
+      widget = <ShellBlock item={block.item} conversation={ctx.conversation} />;
       break;
     case 'compaction':
       widget = (

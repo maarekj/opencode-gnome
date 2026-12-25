@@ -33,7 +33,7 @@ describe('syntheticItem', () => {
       metadata: { source: 'shell', shellID: 'sh_1', state: 'completed', exit: 1 },
       text: '<shell id="sh_1" state="completed" command="grep -n "a(" f.py; echo fin">\nligne 1\nligne 2\n\n</shell>',
     });
-    expect(item).toEqual({ kind: 'shell', id: 'm:shell', messageID: 'm', command: 'grep -n "a(" f.py; echo fin', status: 'completed', output: 'ligne 1\nligne 2', exit: 1 });
+    expect(item).toEqual({ kind: 'shell', id: 'm:shell', messageID: 'm', command: 'grep -n "a(" f.py; echo fin', status: 'completed', output: 'ligne 1\nligne 2', time: { end: 1000 }, shellID: 'sh_1', exit: 1 });
   });
 
   it('sous-agent annulé : message en français', () => {

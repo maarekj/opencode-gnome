@@ -401,6 +401,9 @@ row.unread .title {
   padding: 12px 16px;
 }
 
+.tool-time {
+  font-size: 0.8em;
+}
 .stamp {
   font-size: 0.8em;
   margin: 0 4px;

@@ -13,6 +13,8 @@ const ShellCreated = z.object({ info: ShellInfo });
 const ShellRef = z.object({ id: z.string(), status: z.nullish(z.string()), exit: z.nullish(z.number()) });
 /** fins de commandes gardées (bandeau des tâches de fond, #197) */
 const MAX_SHELL_ENDS = 100;
+/** démarrages de commandes gardés (durée des outils shell, #201) */
+const MAX_SHELL_STARTS = 1000;
 
 /** Événement v2 d'une session, transmis aux conversations ouvertes (#171). */
 export interface SessionEventV2 {
@@ -563,11 +565,25 @@ export class Store {
     this.#putShells(snapshot.shells);
   }
 
+  /** Démarrage réel des commandes vues en cours, par appel d'outil (#201). */
+  readonly #shellStarts = new Map<string, number>();
+
+  /**
+   * Démarrage réel de la commande d'un appel d'outil, si elle a été vue en cours : l'appel, lui,
+   * commence avant l'éventuelle demande de permission.
+   */
+  shellStart(callID: string): number | undefined {
+    return this.#shellStarts.get(callID);
+  }
+
   #putShells(list: readonly ShellInfo[]): void {
     for (const s of list) {
+      const call = s.metadata['callID'];
+      if (typeof call === 'string') this.#shellStarts.set(call, s.time.started);
       if (s.status === 'running') this.#shells.set(s.id, s);
       else this.#shells.delete(s.id);
     }
+    for (const old of [...this.#shellStarts.keys()].slice(0, -MAX_SHELL_STARTS)) this.#shellStarts.delete(old);
     this.#shellsChanged();
   }
 

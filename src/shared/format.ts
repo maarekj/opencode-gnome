@@ -35,6 +35,11 @@ export function fmtStamp(ms: number, now = Date.now()): string {
 export const fmtFullDate = (ms: number): string =>
   new Date(ms).toLocaleString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
+/** Heure de début et durée d'une exécution : « 14:32 · 1 min 05 s » (chaque partie seulement si elle est connue). */
+export function fmtRun(start: number | undefined, took?: number, now = Date.now()): string {
+  return [start === undefined || start <= 0 ? '' : fmtStamp(start, now), took === undefined ? '' : fmtDuration(took)].filter((x) => x !== '').join(' · ');
+}
+
 /** Durée : « 0,9 s », « 13 s », « 1 min 05 s », « 1 h 02 min ». */
 export function fmtDuration(ms: number): string {
   if (ms < 10_000) return `${(Math.max(0, ms) / 1000).toFixed(1).replace('.', ',')} s`;

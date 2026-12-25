@@ -60,7 +60,7 @@ export type Item =
   | { readonly kind: 'reasoning'; readonly id: string; readonly messageID: string; readonly text: string; readonly time: { readonly start?: number; readonly end?: number } }
   | { readonly kind: 'tool'; readonly id: string; readonly messageID: string; readonly tool: ToolCall }
   | { readonly kind: 'error'; readonly id: string; readonly messageID: string; readonly text: string }
-  | { readonly kind: 'shell'; readonly id: string; readonly messageID: string; readonly command: string; readonly status: string; readonly output: string; readonly exit?: number | string }
+  | { readonly kind: 'shell'; readonly id: string; readonly messageID: string; readonly command: string; readonly status: string; readonly output: string; readonly exit?: number | string; readonly time: { readonly start?: number; readonly end?: number }; /** commande du serveur (résultat d'une commande en arrière-plan) */ readonly shellID?: string }
   | { readonly kind: 'compaction'; readonly id: string; readonly messageID: string; readonly status: string; readonly summary: string }
   | { readonly kind: 'notice'; readonly id: string; readonly messageID: string; readonly text: string }
   | { readonly kind: 'turn'; readonly id: string; readonly messageID: string };
@@ -355,7 +355,7 @@ export class Conversation {
           break;
         case 'shell':
           if ('command' in e)
-            this.#setItem(m, { kind: 'shell', id: `${e.id}:shell`, messageID: e.id, command: e.command, status: e.status, output: e.output?.output ?? '', ...(e.exit === undefined ? {} : { exit: e.exit }) }, true);
+            this.#setItem(m, { kind: 'shell', id: `${e.id}:shell`, messageID: e.id, command: e.command, status: e.status, output: e.output?.output ?? '', time: { start: e.time.created, ...('completed' in e.time && e.time.completed !== undefined ? { end: e.time.completed } : {}) }, ...(e.exit === undefined ? {} : { exit: e.exit }) }, true);
           break;
         case 'compaction':
           if ('status' in e) this.#setItem(m, { kind: 'compaction', id: `${e.id}:compaction`, messageID: e.id, status: e.status, summary: 'summary' in e ? (e.summary ?? '') : '' }, true);
@@ -426,6 +426,11 @@ export class Conversation {
       out.push({ id: m.id, text: item?.kind === 'user' ? stripImageMarkers(item.text).trim() : '' });
     }
     return out;
+  }
+
+  /** Début d'un appel d'outil ; commande shell vue en cours : son démarrage réel, sans l'attente d'une permission. */
+  startOf(t: ToolCall): number {
+    return this.#store.shellStart(t.callID) ?? t.time.start;
   }
 
   dispose(): void {
