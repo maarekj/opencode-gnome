@@ -16,8 +16,9 @@ import { esc } from '../shared/format.ts';
 import { loadTexture, openPreview } from './Attachments.tsx';
 import { createDiffView } from './DiffView.ts';
 import { markdownTable } from './Markdown.tsx';
+import { openUri } from './OpenFolder.ts';
 
-const Serie = z.object({ name: z.optional(z.string()), values: z.array(z.number()) });
+const Serie = z.object({ name: z.optional(z.string()), values: z.array(z.number()), axis: z.optional(z.enum(['left', 'right'])) });
 const Chart = z.object({
   kind: z.enum(['bars', 'lines', 'pie']),
   title: z.optional(z.string()),
@@ -110,29 +111,50 @@ function drawText(widget: Gtk.Widget, cr: cairo.Context, text: string, x: number
   PangoCairo.show_layout(cr, layout);
 }
 
-/** Bornes (zéro inclus) et étendue des valeurs. */
-function bounds(d: ChartData): { vmin: number; vmax: number; span: number } {
-  const values = d.series.flatMap((s) => s.values).filter((v) => Number.isFinite(v));
+interface Scale {
+  readonly vmin: number;
+  readonly vmax: number;
+  readonly span: number;
+}
+
+/** Bornes (zéro inclus) et étendue des valeurs d'un groupe de séries. */
+function boundsOf(series: readonly z.output<typeof Serie>[]): Scale {
+  const values = series.flatMap((s) => s.values).filter((v) => Number.isFinite(v));
   const vmax = Math.max(0, ...values);
   const vmin = Math.min(0, ...values);
   return { vmin, vmax, span: vmax - vmin || 1 };
 }
 
-/** Largeur réservée aux graduations (plus large valeur formatée + marge). */
-function axisWidth(widget: Gtk.Widget, d: ChartData): number {
-  const { vmin, vmax } = bounds(d);
-  const widths = ticks(vmin, vmax).map((t) => widget.create_pango_layout(fmt(t)).get_pixel_size()[0]);
+/** Séries d'un axe (gauche par défaut) ; axe droit : échelle indépendante (#203). */
+const sideSeries = (d: ChartData, side: 'left' | 'right'): z.output<typeof Serie>[] => d.series.filter((s) => (s.axis ?? 'left') === side);
+
+/** Échelles des deux axes : sans série explicite, chaque axe reprend l'autre (une seule échelle). */
+function scales(d: ChartData): { left: Scale; right: Scale; dual: boolean } {
+  const l = sideSeries(d, 'left');
+  const r = sideSeries(d, 'right');
+  const dual = l.length > 0 && r.length > 0;
+  const left = boundsOf(l.length > 0 ? l : r);
+  const right = r.length > 0 ? boundsOf(r) : left;
+  return { left, right, dual };
+}
+
+/** Largeur réservée aux graduations d'une échelle (plus large valeur formatée + marge). */
+function axisWidth(widget: Gtk.Widget, scale: Scale): number {
+  const widths = ticks(scale.vmin, scale.vmax).map((t) => widget.create_pango_layout(fmt(t)).get_pixel_size()[0]);
   return Math.max(0, ...widths) + 8;
 }
 
 /** Barres ou lignes : les points sont au centre de chaque groupe (alignés sur les étiquettes). */
-function drawBarsOrLines(widget: Gtk.Widget, cr: cairo.Context, width: number, height: number, d: ChartData, left: number, hovered: number | null = null, labelMaxW = 0): void {
-  const { vmin, vmax, span } = bounds(d);
-  const w = width - left - PAD.side;
+function drawBarsOrLines(widget: Gtk.Widget, cr: cairo.Context, width: number, height: number, d: ChartData, left: number, right: number, hovered: number | null = null, labelMaxW = 0): void {
+  const sc = scales(d);
+  const w = width - left - right;
   const h = height - PAD.top - PAD.bottom - XLABELS;
   const n = Math.max(1, d.labels.length);
   const group = w / n;
-  const yOf = (v: number): number => PAD.top + h - ((v - vmin) / span) * h;
+  const yOn = (scale: Scale) => (v: number): number => PAD.top + h - ((v - scale.vmin) / scale.span) * h;
+  const yLeft = yOn(sc.left);
+  const yRight = yOn(sc.right);
+  const yOfSerie = (s: z.output<typeof Serie>): ((v: number) => number) => ((s.axis ?? 'left') === 'right' ? yRight : yLeft);
   const fg = widget.get_color();
   // groupe survolé : bande en surbrillance
   if (hovered !== null) {
@@ -146,19 +168,21 @@ function drawBarsOrLines(widget: Gtk.Widget, cr: cairo.Context, width: number, h
     if (i % step !== 0) return;
     drawText(widget, cr, label, left + i * group + group / 2, height - PAD.bottom - XLABELS / 2 + 4, 'center');
   });
-  // grille et graduations de l'axe des valeurs
-  for (const t of ticks(vmin, vmax)) {
+  // grille sur l'échelle de gauche ; graduations de droite en texte seul (double axe, #203)
+  for (const t of ticks(sc.left.vmin, sc.left.vmax)) {
     cr.setSourceRGBA(fg.red, fg.green, fg.blue, t === 0 ? 0.3 : 0.1);
     cr.setLineWidth(1);
-    cr.moveTo(left, yOf(t) + 0.5);
-    cr.lineTo(left + w, yOf(t) + 0.5);
+    cr.moveTo(left, yLeft(t) + 0.5);
+    cr.lineTo(left + w, yLeft(t) + 0.5);
     cr.stroke();
-    drawText(widget, cr, fmt(t), left - 5, yOf(t), 'right');
+    drawText(widget, cr, fmt(t), left - 5, yLeft(t), 'right');
   }
+  if (sc.dual) for (const t of ticks(sc.right.vmin, sc.right.vmax)) drawText(widget, cr, fmt(t), left + w + 5, yRight(t), 'left');
   if (d.kind === 'bars') {
     const m = Math.max(1, d.series.length);
     const bar = Math.max(2, (group * 0.72) / m);
     d.series.forEach((s, si) => {
+      const yOf = yOfSerie(s);
       setSource(cr, color(si));
       s.values.slice(0, n).forEach((v, i) => {
         if (!Number.isFinite(v)) return;
@@ -173,6 +197,7 @@ function drawBarsOrLines(widget: Gtk.Widget, cr: cairo.Context, width: number, h
   }
   const xOf = (i: number): number => left + i * group + group / 2;
   d.series.forEach((s, si) => {
+    const yOf = yOfSerie(s);
     setSource(cr, color(si));
     cr.setLineWidth(2);
     let started = false;
@@ -319,12 +344,14 @@ function chartBody(d: ChartData, expand = false): Gtk.Widget {
       }
       return;
     }
-    left = PAD.side + axisWidth(area, d);
+    const sc = scales(d);
+    left = PAD.side + axisWidth(area, sc.left);
+    const right = sc.dual ? PAD.side + axisWidth(area, sc.right) : PAD.side;
     if (labelMaxW < 0) labelMaxW = Math.max(0, ...d.labels.map((l) => area.create_pango_layout(l).get_pixel_size()[0]));
     const n = Math.max(1, d.labels.length);
-    const w = width - left - PAD.side;
+    const w = width - left - right;
     const i = hover === null || hover.x < left || hover.x > left + w || w <= 0 ? null : Math.min(n - 1, Math.max(0, Math.floor(((hover.x - left) / w) * n)));
-    drawBarsOrLines(area, cr, width, height, d, left, i, labelMaxW);
+    drawBarsOrLines(area, cr, width, height, d, left, right, i, labelMaxW);
     if (hover !== null && i !== null) drawHoverLabel(area, cr, groupHoverLines(d, i), hover.x, hover.y, width);
   });
   // survol : étiquette immédiate (pas le délai des infobulles GTK) et groupe mis en évidence
@@ -348,7 +375,11 @@ function chartBody(d: ChartData, expand = false): Gtk.Widget {
           const part = v !== undefined && Number.isFinite(v) && v > 0 ? v : 0;
           return { name: total > 0 ? `${name} · ${Math.round((part / total) * 100)} %` : name, index };
         })
-      : d.series.flatMap((s, index) => (s.name === undefined || s.name === '' ? [] : [{ name: s.name, index }]));
+      : d.series.flatMap((s, index) => {
+          if (s.name === undefined || s.name === '') return [];
+          const dual = scales(d).dual;
+          return [{ name: dual && (s.axis ?? 'left') === 'right' ? `${s.name} (axe droit)` : s.name, index }];
+        });
   if (entries.length > 0) chart.append(legend(entries));
   return chart;
 }
@@ -369,7 +400,18 @@ function openChartDialog(parent: Gtk.Widget, d: ChartData): void {
   body.marginStart = 12;
   body.marginEnd = 12;
   body.marginBottom = 12;
-  view.content = body;
+  // zoom à la molette (#203) : le dessin s'élargit, défilement horizontal pour parcourir
+  const sw = new Gtk.ScrolledWindow({ child: body, vscrollbarPolicy: Gtk.PolicyType.NEVER, hscrollbarPolicy: Gtk.PolicyType.AUTOMATIC, vexpand: true });
+  let zoom = 1;
+  const wheel = new Gtk.EventControllerScroll({ flags: Gtk.EventControllerScrollFlags.VERTICAL });
+  wheel.connect('scroll', (_c: Gtk.EventControllerScroll, _dx: number, dy: number) => {
+    zoom = Math.min(10, Math.max(1, zoom * (dy < 0 ? 1.15 : 1 / 1.15)));
+    body.widthRequest = zoom === 1 ? -1 : Math.round((sw.get_width() - 24) * zoom);
+    return true;
+  });
+  sw.add_controller(wheel);
+  win.title = `${win.title} — molette : zoom`;
+  view.content = sw;
   win.content = view;
   const keys = new Gtk.EventControllerKey();
   keys.connect('key-pressed', (_c: Gtk.EventControllerKey, keyval: number) => {
@@ -667,6 +709,16 @@ async function webView(html: string, live: boolean): Promise<Gtk.Widget | null> 
     const view = new WebKit.WebView({ networkSession: session, settings: new WebKit.Settings({ enableJavascript: live }) });
     // pas de menu contextuel WebKit : « Recharger » sur un HTML injecté donne une page blanche
     view.connect('context-menu', () => true);
+    // un lien cliqué s'ouvre dans le navigateur ; jamais de navigation dans l'aperçu (#203)
+    view.connect('decide-policy', (_v: unknown, decision: unknown, type: unknown) => {
+      // NEW_WINDOW_ACTION : target=_blank (sinon le clic serait perdu en silence)
+      if ((type !== WebKit.PolicyDecisionType.NAVIGATION_ACTION && type !== WebKit.PolicyDecisionType.NEW_WINDOW_ACTION) || !(decision instanceof WebKit.NavigationPolicyDecision)) return false;
+      const uri = decision.get_navigation_action().get_request().get_uri();
+      if (!/^https?:/u.test(uri)) return false;
+      decision.ignore();
+      openUri(view, uri);
+      return true;
+    });
     view.load_html(html, null);
     return view;
   } catch (e) {

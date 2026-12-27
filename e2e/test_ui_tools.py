@@ -116,6 +116,21 @@ TREE = {'title': 'Structure du module', 'nodes': [
 ]}
 
 
+def test_chart_double_axe(run_app):
+    """#203 : série sur l'axe droit (légende marquée, échelle indépendante)."""
+    sc = ui_scenario()
+    sc['messages']['ses_ui'][1]['content'][0] = tool('call_chart', 'ui_chart', {
+        'kind': 'lines', 'title': 'Volume et taux', 'labels': ['T1', 'T2', 'T3'],
+        'series': [
+            {'name': 'volume', 'values': [1200, 1500, 1100]},
+            {'name': 'taux', 'values': [3.2, 4.1, 3.8], 'axis': 'right'},
+        ],
+    }, 'double axe')
+    _, app = run_app(sc, '--session', 'ses_ui')
+    app.find('label', 'Volume et taux')
+    app.find('label', 'taux (axe droit)')
+
+
 def test_timeline_et_arbre(run_app):
     """#198 : frise d'étapes et arborescence repliable rendues nativement."""
     sc = ui_scenario()

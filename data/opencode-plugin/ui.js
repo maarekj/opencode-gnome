@@ -74,6 +74,7 @@ export default {
                 properties: {
                   name: { type: 'string', description: 'nom de la série (légende)' },
                   values: { type: 'array', items: { type: 'number' }, description: 'une valeur par étiquette' },
+                  axis: { type: 'string', enum: ['left', 'right'], description: 'axe des valeurs (droite : échelle indépendante, ex. % face à des volumes)' },
                 },
                 required: ['values'],
                 additionalProperties: false,
