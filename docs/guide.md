@@ -41,6 +41,42 @@ opencode-gnome affiche et pilote, en direct, les mêmes projets et sessions qu'o
 - Les **questions** et **permissions** de l'agent s'affichent sous forme de cartes dans la
   conversation : y répondre directement.
 
+## Affichages riches (outils `ui_*`)
+
+L'application installe un plugin opencode qui donne aux agents des **outils d'affichage**,
+rendus nativement dans la conversation (ailleurs — TUI… — l'affichage se replie en texte).
+Demander simplement à l'agent de « montrer », « afficher » ou « présenter » quelque chose, ou
+citer un outil par son nom :
+
+- `ui_chart` — graphique en **barres, lignes ou camembert** : axe gradué, survol pour les
+  valeurs, légende, double axe (`axis: right`), bascule « valeurs en texte » copiable,
+  **Agrandir** (fenêtre redimensionnable, zoom à la molette). *« Trace l'évolution des temps de
+  réponse en lignes »* ;
+- `ui_table` — tableau natif, cellules sélectionnables ;
+- `ui_stats` — tuiles de chiffres clés avec tendances ↗/↘/→ colorées. *« Fais-moi une synthèse
+  chiffrée des tests »* ;
+- `ui_diff` — un diff **proposé** (coloré comme la fenêtre git), sans l'appliquer ;
+- `ui_timeline` — frise d'étapes (fait / en cours / à venir / échec). *« Montre le plan de
+  migration en frise »* ;
+- `ui_tree` — arborescence repliable (structure de fichiers, hiérarchie) ;
+- `ui_image` — image locale ; clic : aperçu en grand, puis ouverture externe ;
+- `ui_preview` — **HTML rendu** (maquettes, SVG) dans un cadre confiné : JavaScript et réseau
+  coupés ; le bouton **« Activer le JS »** recharge l'aperçu complet (décision de l'utilisateur) ; les
+  liens s'ouvrent dans le navigateur. *« Fais une maquette de la page d'accueil et montre-la »* ;
+- `ui_notify` — notification de bureau (utile fenêtre fermée) ; `ui_progress` — barre
+  d'avancement ;
+- `ui_file` — l'agent demande un **fichier ou dossier** : carte avec champ et
+  « Parcourir… » (sélecteur natif) ;
+- `ui_annotate` — l'agent **soumet son plan à annotation** et attend les retours
+  (voir ci-dessous). *« Propose un plan et soumets-le-moi avec ui_annotate »*.
+
+### Annoter un message de l'agent
+
+Au survol d'un message de l'agent, le bouton **Annoter** (ou la commande `/annotate`, qui prend
+le dernier message) ouvre une fenêtre : sélectionner un passage, **« Commenter la sélection »**,
+ajouter autant d'annotations qu'il faut (plus un commentaire général), puis **Envoyer** — l'agent
+reçoit les retours passage par passage. Idéal pour réviser un plan avant de lancer les travaux.
+
 ## Écrire un prompt
 
 - **Ctrl+Entrée** envoie le prompt.
