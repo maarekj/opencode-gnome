@@ -730,7 +730,7 @@ function watchWidth(widget: Gtk.Widget, check: () => boolean): void {
     });
   };
   const handlers: [GObject.Object, number][] = [];
-  widget.connect('map', () => {
+  const mapped = (): void => {
     kick();
     const sw = widget.get_ancestor(Gtk.ScrolledWindow.$gtype);
     if (sw instanceof Gtk.ScrolledWindow) {
@@ -739,7 +739,10 @@ function watchWidth(widget: Gtk.Widget, check: () => boolean): void {
     }
     const root = widget.get_root();
     if (root instanceof Gtk.Window) handlers.push([root, root.connect('notify::default-width', kick)]);
-  });
+  };
+  widget.connect('map', mapped);
+  // déjà affiché (bloc ajouté en direct à une vue visible) : `map` ne sera plus émis
+  if (widget.get_mapped()) mapped();
   widget.connect('unmap', () => {
     for (const [o, id] of handlers.splice(0)) o.disconnect(id);
   });
@@ -770,6 +773,14 @@ function fitTable(table: Gtk.Widget): void {
   let outer = -1;
   let width = -1;
   let shrinking = false;
+  // reconstruit en direct dans une vue affichée : largeur connue, appliquée avant la première image
+  // (sinon les colonnes sautent à chaque mise à jour)
+  const known = table.get_mapped() ? (table.get_parent()?.get_width() ?? 0) : 0;
+  if (known > 0) {
+    outer = table.get_ancestor(Gtk.ScrolledWindow.$gtype)?.get_width() ?? 0;
+    width = known;
+    setTableWidth(table, known);
+  }
   watchWidth(table, () => {
     const parent = table.get_parent();
     const sw = table.get_ancestor(Gtk.ScrolledWindow.$gtype)?.get_width() ?? 0;
