@@ -3,6 +3,8 @@ import { escapeMarkup, inline, parseMarkdown } from '../src/shared/markdown.ts';
 
 const a = (url: string, text = url): string => `<a href="${url}">${text}</a>`;
 
+const table = (text: string): unknown => parseMarkdown(text)[0];
+
 describe('markdown', () => {
   it('échappe le balisage Pango', () => {
     expect(escapeMarkup('a < b & "c"')).toBe('a &lt; b &amp; &quot;c&quot;');
@@ -32,6 +34,18 @@ describe('markdown', () => {
   it('pas de lien dans un lien', () => {
     expect(inline('[`https://a.b`](https://c.d)')).toBe('<a href="https://c.d"><tt>https://a.b</tt></a>');
     expect(inline('[voir https://a.b](https://c.d)')).toBe('<a href="https://c.d">voir https://a.b</a>');
+  });
+
+  it('tableau : alignement des colonnes', () => {
+    expect(table('| a | b | c | d |\n|:---|:---:|---:|---|\n| 1 | 2 | 3 | 4 |')).toEqual({ kind: 'table', header: ['a', 'b', 'c', 'd'], rows: [['1', '2', '3', '4']], align: ['left', 'center', 'right', 'left'] });
+    // un seul tiret, espaces, moins de colonnes que l'en-tête
+    expect(table('| a | b | c |\n| :-: | -: |\n| 1 | 2 | 3 |')).toEqual({ kind: 'table', header: ['a', 'b', 'c'], rows: [['1', '2', '3']], align: ['center', 'right'] });
+    // séparation mal formée (barre en trop, cellule vide) : tolérée ; ligne vide : donnée
+    expect(table('| a | b |\n|---|--:||\n| 1 | 2 |')).toEqual({ kind: 'table', header: ['a', 'b'], rows: [['1', '2']], align: ['left', 'right', 'left'] });
+    expect(table('| a | b |\n| | |')).toEqual({ kind: 'table', header: ['a', 'b'], rows: [['', '']], align: [] });
+    // sans séparation (tableau en cours d'écriture) ; tirets dans les données gardés
+    expect(table('| a | b |')).toEqual({ kind: 'table', header: ['a', 'b'], rows: [], align: [] });
+    expect(table('| a | b |\n|---|---|\n| - | - |\n| --x | y |')).toEqual({ kind: 'table', header: ['a', 'b'], rows: [['-', '-'], ['--x', 'y']], align: ['left', 'left'] });
   });
 
   it('découpe en blocs : titre, liste, code', () => {

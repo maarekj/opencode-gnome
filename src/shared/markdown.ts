@@ -2,13 +2,16 @@
 
 import { mapUrls } from './links.ts';
 
+/** Alignement d'une colonne de tableau. */
+export type Align = 'left' | 'center' | 'right';
+
 export type Block =
   | { kind: 'paragraph'; markup: string }
   | { kind: 'heading'; level: number; markup: string }
   | { kind: 'item'; depth: number; bullet: string; markup: string }
   | { kind: 'quote'; markup: string }
   | { kind: 'code'; text: string }
-  | { kind: 'table'; header: string[]; rows: string[][] }
+  | { kind: 'table'; header: string[]; rows: string[][]; align: Align[] }
   | { kind: 'rule' };
 
 /** Escapes text for Pango markup. */
@@ -76,12 +79,25 @@ export const stripMarkup = (markup: string): string =>
     .replaceAll('&amp;', '&');
 
 const TABLE_ROW = /^\s*\|.*\|\s*$/u;
-const TABLE_SEPARATOR = /^\s*\|?\s*:?-{2,}/u;
 const LIST_ITEM = /^(\s*)([-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?(.*)$/u;
 const LIST_START = /^\s*(?:[-*+]|\d+[.)])\s/u;
 
-const cells = (row: string): string[] =>
-  row.trim().replace(/^\|/u, '').replace(/\|$/u, '').split('|').map((c) => inline(c.trim()));
+const rawCells = (row: string): string[] =>
+  row.trim().replace(/^\|/u, '').replace(/\|$/u, '').split('|').map((c) => c.trim());
+const cells = (row: string): string[] => rawCells(row).map((c) => inline(c));
+
+/**
+ * Ligne de tirets (`|---|:-:|`). Sous l'en-tête : un tiret suffit, cellules vides tolérées
+ * (`|---|---||`) ; ailleurs, au moins deux tirets partout (`| - |` est une donnée).
+ */
+function isSeparator(row: string, index: number): boolean {
+  const all = rawCells(row);
+  if (index !== 1) return all.every((c) => /^:?-{2,}:?$/u.test(c));
+  return all.some((c) => c !== '') && all.every((c) => c === '' || /^:?-+:?$/u.test(c));
+}
+
+/** Alignement indiqué par une cellule de séparation : `:--` ou `--` gauche, `:-:` centre, `--:` droite. */
+const alignOf = (cell: string): Align => (cell.endsWith(':') ? (cell.startsWith(':') ? 'center' : 'right') : 'left');
 
 export function parseMarkdown(text: string): Block[] {
   const blocks: Block[] = [];
@@ -113,8 +129,9 @@ export function parseMarkdown(text: string): Block[] {
         i += 1;
         rows.push(at(i));
       }
-      const [header = [], ...body] = rows.filter((r) => !TABLE_SEPARATOR.test(r)).map((r) => cells(r));
-      blocks.push({ kind: 'table', header, rows: body });
+      const separator = rows.find((r, n) => isSeparator(r, n));
+      const [header = [], ...body] = rows.filter((r, n) => !isSeparator(r, n)).map((r) => cells(r));
+      blocks.push({ kind: 'table', header, rows: body, align: separator === undefined ? [] : rawCells(separator).map((c) => alignOf(c)) });
     } else if ((m = /^(#{1,6})\s+(.*)$/u.exec(line)) !== null) {
       flush();
       blocks.push({ kind: 'heading', level: (m[1] ?? '#').length, markup: inline((m[2] ?? '').replace(/\s#+\s*$/u, '')) });

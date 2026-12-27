@@ -5,7 +5,7 @@ import type GObject from 'gi://GObject';
 import Gtk from 'gi://Gtk';
 import Pango from 'gi://Pango';
 import { createState, onCleanup } from 'gnim';
-import { parseMarkdown, stripMarkup, type Block } from '../shared/markdown.ts';
+import { parseMarkdown, stripMarkup, type Align, type Block } from '../shared/markdown.ts';
 import { DEFAULT_MARKDOWN_STYLE, type MarkdownStyle } from '../shared/settings.ts';
 import { findUrls } from '../shared/links.ts';
 import { openUrl } from './Links.ts';
@@ -192,7 +192,12 @@ export function setTableWidth(table: Gtk.Widget, width: number): void {
   });
 }
 
-export function Table({ header, rows }: { header: string[]; rows: string[][] }): Gtk.Widget {
+const XALIGN: Readonly<Record<Align, number>> = { left: 0, center: 0.5, right: 1 };
+/** lignes d'une cellule repliée entre elles (`xalign` place seulement l'ensemble) */
+const JUSTIFY: Readonly<Record<Align, Gtk.Justification>> = { left: Gtk.Justification.LEFT, center: Gtk.Justification.CENTER, right: Gtk.Justification.RIGHT };
+
+/** `align` : par colonne ; gauche pour celles qui manquent. */
+export function Table({ header, rows, align = [] }: { header: string[]; rows: string[][]; align?: readonly Align[] }): Gtk.Widget {
   // Lignes en Gtk.Box horizontales ; la largeur de chaque colonne est fixée par setTableWidth,
   // proportionnellement à son contenu. Ni Gtk.Grid ni ScrolledWindow : ils calculent mal la
   // hauteur des labels repliés.
@@ -203,7 +208,8 @@ export function Table({ header, rows }: { header: string[]; rows: string[][] }):
   all.forEach((row, y) => {
     const line = new Gtk.Box({ spacing: COLUMN_SPACING });
     for (let x = 0; x < columns; x += 1) {
-      const label = new Gtk.Label({ wrap: true, wrapMode: Pango.WrapMode.WORD_CHAR, xalign: 0, valign: Gtk.Align.START, selectable: true });
+      const side = align[x] ?? 'left';
+      const label = new Gtk.Label({ wrap: true, wrapMode: Pango.WrapMode.WORD_CHAR, xalign: XALIGN[side], justify: JUSTIFY[side], valign: Gtk.Align.START, selectable: true });
       // liens des cellules : même ouverture que ceux du texte (journalisés en test : #96)
       label.connect('activate-link', (_l: Gtk.Label, uri: string) => {
         openUrl(label, uri);
@@ -275,7 +281,7 @@ function BlockView({ block: b }: { block: Block }): JSX.Element {
         </Gtk.Frame>
       );
     case 'table':
-      return <Table header={b.header} rows={b.rows} />;
+      return <Table header={b.header} rows={b.rows} align={b.align} />;
     case 'rule':
       return <Gtk.Separator marginTop={4} marginBottom={4} />;
     default:
@@ -572,7 +578,7 @@ function createRenderer(segments: Gtk.Box, st: MarkdownStyle): { update: (text: 
   const appendBlock = (b: Block, sig: string, nextIsItem: boolean): void => {
     // les tableaux sont des widgets à part, entre deux zones de texte
     if (b.kind === 'table') {
-      const table = Table({ header: b.header, rows: b.rows });
+      const table = Table({ header: b.header, rows: b.rows, align: b.align });
       if (family !== null) table.add_css_class(`md-font-${st.font}`);
       table.marginTop = 4;
       table.marginBottom = 14;
