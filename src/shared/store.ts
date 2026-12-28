@@ -202,7 +202,11 @@ export class Store {
       (connected, error) => {
         if (connected) {
           void this.reload();
-          if (this.#connectedOnce) for (const fn of this.#reconnectListeners) fn();
+          if (this.#connectedOnce) {
+            for (const fn of this.#reconnectListeners) fn();
+            // changements manqués pendant la coupure (serveur redémarré…)
+            this.#catalogChanged(null);
+          }
           this.#connectedOnce = true;
         } else this.#setConnection({ state: 'error', message: error ?? 'déconnecté' });
       },
@@ -342,6 +346,21 @@ export class Store {
     };
   }
 
+  readonly #catalogListeners = new Set<(directory: string | null) => void>();
+
+  /** Agents ou modèles d'un dossier changés sur le serveur (null : tous) ; cache déjà vidé (#209). */
+  onCatalog(fn: (directory: string | null) => void): () => void {
+    this.#catalogListeners.add(fn);
+    return () => {
+      this.#catalogListeners.delete(fn);
+    };
+  }
+
+  #catalogChanged(directory: string | null): void {
+    this.client.forgetCatalog(directory);
+    for (const fn of this.#catalogListeners) fn(directory);
+  }
+
   /** Événements v2 d'une session (conversations ouvertes). Retourne la fonction de désabonnement. */
   onSessionEventsV2(sessionID: string, fn: (e: SessionEventV2) => void): () => void {
     const set = this.#listenersV2.get(sessionID) ?? new Set();
@@ -454,9 +473,17 @@ export class Store {
     if (sessionID !== null) for (const fn of this.#listenersV2.get(sessionID) ?? []) fn({ type, created, data });
     this.#invalidate();
     switch (type) {
+      case 'model.updated':
+      case 'provider.updated':
+      case 'agent.updated':
+      case 'command.updated':
+        this.#catalogChanged(env.data.location?.directory ?? null);
+        return;
       case 'session.created':
       case 'session.renamed':
       case 'session.moved':
+      case 'session.agent.selected': // changés ici ou dans la console : les compositeurs suivent (#209)
+      case 'session.model.selected':
       case 'session.archived':
       case 'session.unarchived':
       case 'session.forked':

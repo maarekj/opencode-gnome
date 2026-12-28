@@ -50,6 +50,10 @@ const Scenario = z.object({
   globalConfig: z.optional(z.looseObject({})),
   agents: z.optional(z.array(z.looseObject({ id: z.string() }))),
   models: z.optional(z.array(z.looseObject({ id: z.string() }))),
+  /** projet lent à ouvrir (#209) : listes vides pendant ce délai (ms) après la première demande */
+  coldMs: z.optional(z.number()),
+  /** avec `coldMs` : pas d'événement à la fin de l'ouverture */
+  coldSilent: z.optional(z.boolean()),
   defaultModel: z.optional(z.object({ providerID: z.string(), modelID: z.string() })),
   commands: z.optional(z.array(z.looseObject({ name: z.string() }))),
   skills: z.optional(z.array(z.looseObject({ id: z.string() }))),
@@ -299,6 +303,18 @@ function handleTest(p: string, b: Json, res: http.ServerResponse): boolean {
   }
 }
 
+/** Ouverture de chaque dossier (première demande) : listes vides pendant `coldMs`. */
+const opened = new Map<string, number>();
+function isCold(directory: string): boolean {
+  const ms = state.scenario.coldMs ?? 0;
+  if (ms === 0) return false;
+  const at = opened.get(directory);
+  if (at !== undefined) return Date.now() - at < ms;
+  opened.set(directory, Date.now());
+  if (state.scenario.coldSilent !== true) setTimeout(() => emit('model.updated', {}, directory), ms + 5);
+  return true;
+}
+
 /** Page de sessions : filtres v2 (racines, dossier), plus récentes d'abord, curseur = index. */
 function sessionPage(query: Record<string, string>): Json {
   const roots = query['parentID'] === 'null';
@@ -335,10 +351,11 @@ function simpleRoute(p: string, query: Record<string, string>): unknown {
     case '/api/session/active':
       return { data: Object.fromEntries([...state.active].map((id) => [id, { type: 'running' }])) };
     case '/api/agent':
-      return located(s.agents ?? DEFAULT_AGENTS);
+      return located(isCold(directory) ? [] : (s.agents ?? DEFAULT_AGENTS));
     case '/api/model':
-      return located(s.models ?? DEFAULT_MODELS);
+      return located(isCold(directory) ? [] : (s.models ?? DEFAULT_MODELS));
     case '/api/model/default': {
+      if (isCold(directory)) return located(null);
       const models = s.models ?? DEFAULT_MODELS;
       const d = s.defaultModel;
       return located((d === undefined ? models[0] : models.find((m) => m['providerID'] === d.providerID && m['modelID'] === d.modelID)) ?? null);
@@ -472,10 +489,12 @@ function handleSession(method: string, ses: Ses, action: string, query: Record<s
       return;
     case 'POST agent':
       ses['agent'] = b['agent'];
+      emit('session.agent.selected', { sessionID: sid, agent: b['agent'] });
       send(res, 200);
       return;
     case 'POST model':
       ses['model'] = b['model'];
+      emit('session.model.selected', { sessionID: sid, model: b['model'] });
       send(res, 200);
       return;
     case 'POST interrupt':

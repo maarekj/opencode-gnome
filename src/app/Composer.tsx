@@ -61,6 +61,8 @@ export interface ComposerProps {
     defaults: readonly string[];
     defaultVariant?: string;
   }>;
+  /** agents ou modèles à relire ; `session` : l'agent ou le modèle de la session a changé. Renvoie le désabonnement */
+  onChoicesChanged: (fn: (session: boolean) => void) => () => void;
   send: (text: string, choice: Choice, payload: Payload) => Promise<boolean>;
   /** Commandes du serveur pour le répertoire de la session. */
   loadCommands: () => Promise<Command[]>;
@@ -105,10 +107,20 @@ function stringDropDown(tooltip: string, search: boolean): Gtk.DropDown {
 }
 
 function fill(dd: Gtk.DropDown, items: readonly string[], selected: string | undefined): void {
-  dd.model = Gtk.StringList.new([...items]);
+  const old = dd.model;
+  // liste inchangée : gardée (un menu ouvert ne se referme pas)
+  const same = old instanceof Gtk.StringList && old.get_n_items() === items.length && items.every((x, i) => old.get_string(i) === x);
+  if (!same) dd.model = Gtk.StringList.new([...items]);
   const index = selected === undefined ? -1 : items.indexOf(selected);
-  dd.selected = index === -1 ? 0 : index;
+  const wanted = items.length === 0 ? Gtk.INVALID_LIST_POSITION : Math.max(0, index);
+  if (dd.selected !== wanted) dd.selected = wanted;
 }
+
+/** `items`, complétés de `wanted` s'il n'y est pas : jamais remplacé en silence par un autre (#209). */
+const withWanted = (items: readonly string[], wanted: string | undefined): readonly string[] => (wanted === undefined || items.includes(wanted) ? items : [wanted, ...items]);
+
+/** relectures des agents et modèles après une erreur */
+const MAX_CHOICE_RETRIES = 5;
 
 /** Libellé « Par défaut » du menu de raisonnement (aucune variante envoyée). */
 const DEFAULT_VARIANT = 'Par défaut';
@@ -219,7 +231,35 @@ export function Composer(props: ComposerProps): JSX.Element {
     variantDD.visible = list.length > 0;
     fill(variantDD, [DEFAULT_VARIANT, ...list], wanted !== undefined && list.includes(wanted) ? wanted : DEFAULT_VARIANT);
   };
-  modelDD.connect('notify::selected', () => fillVariants(selectedString(variantDD)));
+  /** menus remplis par l'application : pas un choix de l'utilisateur */
+  let filling = false;
+  const picked = { agent: false, model: false, variant: false };
+  /** variante choisie ; undefined : par défaut */
+  const selectedVariant = (): string | undefined => {
+    const v = variantDD.visible ? selectedString(variantDD) : undefined;
+    return v === DEFAULT_VARIANT ? undefined : v;
+  };
+  /** agent, et « modèle|variante », de la session */
+  const sessionValues = (): { readonly agent?: string | undefined; readonly model?: string | undefined } => {
+    const init = props.initial();
+    return { agent: init.agent, model: init.model === undefined ? undefined : `${modelKey(init.model)}|${init.variant === undefined || init.variant === 'default' ? '' : init.variant}` };
+  };
+  let known = sessionValues();
+  /** mêmes valeurs, au dernier envoi */
+  let sent: ReturnType<typeof sessionValues> = {};
+  agentDD.connect('notify::selected', () => {
+    if (!filling) picked.agent = true;
+  });
+  variantDD.connect('notify::selected', () => {
+    if (!filling) picked.variant = true;
+  });
+  modelDD.connect('notify::selected', () => {
+    if (filling) return;
+    picked.model = true;
+    filling = true;
+    fillVariants(selectedString(variantDD));
+    filling = false;
+  });
   /** Passe à la variante suivante (Ctrl+T, comme la console). */
   const cycleVariant = (): void => {
     const n = variantDD.model?.get_n_items() ?? 0;
@@ -252,35 +292,90 @@ export function Composer(props: ComposerProps): JSX.Element {
     );
   };
 
-  const choose = async (): Promise<void> => {
+  type Choices = Awaited<ReturnType<ComposerProps['loadChoices']>>;
+  /** Remplit les menus ; `loaded` null : pas encore lus, seuls l'agent et le modèle de la session sont proposés. */
+  const showChoices = (loaded: Choices | null): void => {
+    const agents = loaded?.agents ?? [];
+    const providers = loaded?.providers.providers ?? [];
+    const init = props.initial();
+    const sessionModel = init.model === undefined ? undefined : modelKey(init.model);
+    const sessionVariant = init.variant === 'default' ? undefined : init.variant;
+    // choix de l'utilisateur gardés quand les listes sont relues
+    const agent = picked.agent ? selectedString(agentDD) : init.agent;
+    const model = picked.model ? selectedString(modelDD) : sessionModel;
+    const variant = picked.model || picked.variant ? selectedString(variantDD) : undefined;
+
+    const names = agents.filter((a) => a.mode !== 'subagent' && a.hidden !== true).map((a) => a.name);
+    agentVariants = new Map(agents.flatMap((a) => (typeof a.variant === 'string' ? [[a.name, a.variant] as const] : [])));
+    variants = new Map(providers.flatMap((p) => Object.entries(p.models).map(([id, m]) => [`${p.id}/${id}`, Object.keys(m.variants ?? {})] as const)));
+    // modèle de la session absent de la liste : sa variante reste proposée, donc envoyée telle quelle
+    if (sessionModel !== undefined && !variants.has(sessionModel) && sessionVariant !== undefined) variants.set(sessionModel, [sessionVariant]);
+    setLimits(new Map(providers.flatMap((p) => Object.entries(p.models).flatMap(([id, m]) => (m.limit === undefined ? [] : [[`${p.id}/${id}`, m.limit.context] as const])))));
+    const models = providers.flatMap((p) => Object.keys(p.models).map((id) => `${p.id}/${id}`)).toSorted();
+    // session sans modèle : préférences / config opencode, sinon défaut des fournisseurs
+    const preferred = loaded?.defaults.find((m) => models.includes(m));
+    const fallback = preferred ?? Object.entries(loaded?.providers.default ?? {}).map(([p, m]) => `${p}/${m}`)[0];
+    // la variante par défaut des préférences ne vaut que pour le modèle par défaut des préférences
+    const prefVariant = model === undefined && preferred !== undefined && preferred === loaded?.defaults[0] ? loaded.defaultVariant : undefined;
+    filling = true;
+    fill(agentDD, withWanted(names, agent), agent ?? 'build');
+    fill(modelDD, withWanted(models, model), model ?? fallback);
+    // modèle de la session sans variante : « Par défaut », pas la variante de l'agent
+    fillVariants(variant ?? sessionVariant ?? prefVariant ?? (sessionModel === undefined ? agentVariants.get(agent ?? 'build') : undefined));
+    filling = false;
+  };
+  let generation = 0;
+  let retryTimer = 0;
+  const choose = async (failures = 0): Promise<void> => {
+    generation += 1;
+    const own = generation;
+    if (retryTimer !== 0) GLib.source_remove(retryTimer);
+    retryTimer = 0;
     try {
-      const { agents, providers, defaults, defaultVariant } = await props.loadChoices();
-      const init = props.initial();
-      const names = agents.filter((a) => a.mode !== 'subagent' && a.hidden !== true).map((a) => a.name);
-      agentVariants = new Map(agents.flatMap((a) => (typeof a.variant === 'string' ? [[a.name, a.variant] as const] : [])));
-      variants = new Map(providers.providers.flatMap((p) => Object.entries(p.models).map(([id, m]) => [`${p.id}/${id}`, Object.keys(m.variants ?? {})] as const)));
-      fill(agentDD, names, init.agent ?? 'build');
-      setLimits(
-        new Map(
-          providers.providers.flatMap((p) =>
-            Object.entries(p.models).flatMap(([id, m]) => (m.limit === undefined ? [] : [[`${p.id}/${id}`, m.limit.context] as const])),
-          ),
-        ),
-      );
-      const models = providers.providers.flatMap((p) => Object.keys(p.models).map((id) => `${p.id}/${id}`)).toSorted();
-      // session sans modèle : préférences / config opencode, sinon défaut des fournisseurs
-      const preferred = defaults.find((m) => models.includes(m));
-      const fallback = preferred ?? Object.entries(providers.default).map(([p, m]) => `${p}/${m}`)[0];
-      fill(modelDD, models, init.model === undefined ? fallback : modelKey(init.model));
-      const sessionVariant = init.variant === 'default' ? undefined : init.variant;
-      // la variante par défaut des préférences ne vaut que pour le modèle par défaut des préférences
-      const prefVariant = init.model === undefined && preferred !== undefined && preferred === defaults[0] ? defaultVariant : undefined;
-      fillVariants(sessionVariant ?? prefVariant ?? agentVariants.get(init.agent ?? 'build'));
+      const loaded = await props.loadChoices();
+      // relecture demandée entre-temps, ou page fermée
+      if (own === generation) showChoices(loaded);
     } catch (e) {
       console.error(e);
+      if (own !== generation || failures >= MAX_CHOICE_RETRIES) return;
+      retryTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 2000 * (failures + 1), () => {
+        retryTimer = 0;
+        void choose(failures + 1);
+        return GLib.SOURCE_REMOVE;
+      });
     }
   };
+  // tout de suite le modèle de la session, puis les listes complètes ; relues quand elles changent
+  showChoices(null);
   void choose();
+  let chooseTimer = 0;
+  const unsubscribeChoices = props.onChoicesChanged((session) => {
+    if (session) {
+      // chaque choix n'est abandonné que si la valeur correspondante de la session a changé : ailleurs
+      // (console), elle est suivie ; écho de notre envoi, un choix fait depuis est gardé
+      const now = sessionValues();
+      if (now.agent !== known.agent && (now.agent !== sent.agent || selectedString(agentDD) === now.agent)) picked.agent = false;
+      const current = `${selectedString(modelDD) ?? ''}|${selectedVariant() ?? ''}`;
+      if (now.model !== known.model && (now.model !== sent.model || current === now.model)) {
+        picked.model = false;
+        picked.variant = false;
+      }
+      known = now;
+    }
+    // événements groupés (modèles, agents, fournisseurs…) : une seule relecture
+    if (chooseTimer !== 0) return;
+    chooseTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 150, () => {
+      chooseTimer = 0;
+      void choose();
+      return GLib.SOURCE_REMOVE;
+    });
+  });
+  onCleanup(() => {
+    unsubscribeChoices();
+    generation += 1;
+    if (chooseTimer !== 0) GLib.source_remove(chooseTimer);
+    if (retryTimer !== 0) GLib.source_remove(retryTimer);
+  });
 
   // ---------------------------------------------------------------- commandes « / »
   /** Commandes du serveur (rechargées à chaque ouverture de la liste) */
@@ -393,6 +488,7 @@ export function Composer(props: ComposerProps): JSX.Element {
     const agent = selectedString(agentDD);
     const model = selectedString(modelDD);
     const variant = variantDD.visible ? selectedString(variantDD) : undefined;
+    sent = { agent, model: `${model ?? ''}|${selectedVariant() ?? ''}` };
     const slash = model?.indexOf('/') ?? -1;
     const choice: Choice = {
       ...(agent === undefined ? {} : { agent }),

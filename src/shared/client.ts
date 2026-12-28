@@ -332,7 +332,7 @@ export class OpencodeClient {
   }
 
   async agents(directory: string): Promise<Agent[]> {
-    return (await this.v2.agents(directory)).map((a): Agent => {
+    return (await whenReady(() => this.v2.agents(directory))).map((a): Agent => {
       const agent: Agent = { name: a.id, mode: a.mode, hidden: a.hidden };
       if (a.description !== undefined) agent.description = a.description;
       if (a.model?.variant !== undefined) agent.variant = a.model.variant;
@@ -370,7 +370,7 @@ export class OpencodeClient {
 
   /** Relit la configuration du répertoire (opencode.json, MCP…) : cache des choix vidé. */
   async disposeInstance(directory: string): Promise<void> {
-    for (const k of this.#cache.keys()) if (k.endsWith(`\n${directory}`)) this.#cache.delete(k);
+    this.forgetCatalog(directory);
     await this.v2.reload(directory);
   }
 
@@ -389,18 +389,37 @@ export class OpencodeClient {
     if (hit !== undefined && Date.now() - hit.at < CACHE_MS) return hit.value as Promise<T>;
     const value = load();
     this.#cache.set(key, { at: Date.now(), value });
-    value.catch(() => {
-      if (this.#cache.get(key)?.value === value) this.#cache.delete(key);
-    });
+    value.catch(() => this.#forget(what, directory, value));
     return value;
+  }
+
+  /** Retire une réponse du cache, si elle n'a pas été remplacée depuis. */
+  #forget(what: string, directory: string, value: Promise<unknown>): void {
+    const key = `${what}\n${directory}`;
+    if (this.#cache.get(key)?.value === value) this.#cache.delete(key);
+  }
+
+  /** Agents, modèles ou commandes changés sur le serveur : cache du dossier vidé (null : tous). */
+  forgetCatalog(directory: string | null): void {
+    for (const k of this.#cache.keys()) if (directory === null || k.endsWith(`\n${directory}`)) this.#cache.delete(k);
   }
 
   /** Agents, modèles et config du dossier, en cache (compositeurs des conversations). */
   cachedChoices(directory: string): Promise<{ agents: Agent[]; providers: Providers; config: OpencodeConfig | null }> {
-    return this.#cached('choices', directory, async () => {
-      const [agents, providers, config] = await Promise.all([this.agents(directory), this.providers(directory), this.config(directory).catch(() => null)]);
+    const value = this.#cached('choices', directory, async () => {
+      const [agents, providers] = await Promise.all([this.agents(directory), this.providers(directory)]);
+      const config = await this.config(directory).catch(() => null);
       return { agents, providers, config };
     });
+    // toujours vide : pas gardé, la prochaine demande relit
+    void value.then(
+      (c) => {
+        if (c.agents.length === 0 || c.providers.providers.length === 0) this.#forget('choices', directory, value);
+        return null;
+      },
+      () => null,
+    );
+    return value;
   }
 
   /** Commandes du dossier, en cache. */
@@ -416,7 +435,9 @@ export class OpencodeClient {
 
   /** Modèles activés, regroupés par fournisseur ; défaut : celui du dossier. */
   async providers(directory: string): Promise<Providers> {
-    const [models, def] = await Promise.all([this.v2.models(directory), this.v2.defaultModel(directory).catch(() => null)]);
+    const models = await whenReady(() => this.v2.models(directory));
+    // après les modèles : pas de modèle par défaut non plus tant que le projet s'ouvre
+    const def = await this.v2.defaultModel(directory).catch(() => null);
     const byProvider = new Map<string, Providers['providers'][number]>();
     for (const m of models) {
       if (!m.enabled) continue;
@@ -520,6 +541,25 @@ export class OpencodeClient {
       lines.close(null);
     }
   }
+}
+
+/** attentes entre deux lectures d'une liste vide (ms) */
+const READY_DELAYS = [100, 200, 400, 800, 1500];
+
+/**
+ * Liste d'un dossier que le serveur est peut-être en train d'ouvrir : il répond « vide » (et non une
+ * erreur) pendant ce temps (#209). Relue tant qu'elle est vide, quelques secondes au plus.
+ */
+async function whenReady<T>(load: () => Promise<T[]>): Promise<T[]> {
+  let list = await load();
+  for (const ms of READY_DELAYS) {
+    if (list.length > 0) break;
+    // eslint-disable-next-line no-await-in-loop -- relectures successives
+    await sleep(ms, new Gio.Cancellable());
+    // eslint-disable-next-line no-await-in-loop -- relectures successives
+    list = await load();
+  }
+  return list;
 }
 
 function sleep(ms: number, cancellable: Gio.Cancellable): Promise<void> {

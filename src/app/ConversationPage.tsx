@@ -187,8 +187,8 @@ export function createConversationPage(opts: {
     const initial = (): Choice => {
             const own = view.peek()?.session;
             const s = own?.model === undefined && opts.draftFrom !== undefined ? { ...opts.draftFrom, ...(own?.agent === undefined ? {} : { agent: own.agent }) } : own;
-            // variante : celle de la session, sinon celle du dernier tour de l'assistant
-            const variant = s?.model?.variant ?? conversation.context.peek()?.variant;
+            // variante : celle du modèle de la session (absente : par défaut) ; sans modèle, celle du dernier tour
+            const variant = s?.model === undefined ? conversation.context.peek()?.variant : s.model.variant;
             return {
               ...(s?.agent === undefined ? {} : { agent: s.agent }),
               ...(s?.model === undefined ? {} : { model: { providerID: s.model.providerID, modelID: s.model.id } }),
@@ -212,6 +212,24 @@ export function createConversationPage(opts: {
             return query.endsWith('/') ? [...dirs, ...files] : [...files.slice(0, 15), ...dirs, ...files.slice(15)];
           };
 
+    /** dossier, agent et modèle de la session : ils peuvent n'être connus qu'après l'ouverture de la page */
+    // createMemo : prévient seulement si la valeur change (pas à chaque changement d'activité)
+    const sessionChoice = createMemo(() => {
+      const v = view();
+      return v === null ? '' : JSON.stringify([v.session.directory, v.session.agent, v.session.model]);
+    });
+    const onChoicesChanged: ComposerProps['onChoicesChanged'] = (fn) => {
+      const off = [
+        store.onCatalog((d) => {
+          if (d === null || d === dir()) fn(false);
+        }),
+        sessionChoice.subscribe(() => fn(true)),
+      ];
+      return () => {
+        for (const u of off) u();
+      };
+    };
+
     let readDraft: () => string = noDraft;
     // sous-agent : lecture seule, pas de compositeur (ni chargement des modèles et commandes : #86)
     const composer = child
@@ -224,6 +242,7 @@ export function createConversationPage(opts: {
           },
           initial,
           loadChoices,
+          onChoicesChanged,
           send: (text, choice, payload) => attempt(toast, 'Envoi impossible', () => client.prompt(sessionID, dir(), text, { ...payload, ...choice })),
           loadCommands: () => client.cachedCommands(dir()),
           runCommand: (name, args, choice, payload) => attempt(toast, `/${name}`, () => client.command(sessionID, dir(), name, args, { ...payload, ...choice })),
@@ -275,6 +294,7 @@ export function createConversationPage(opts: {
           toast,
           initial,
           loadChoices,
+          onChoicesChanged,
           findFiles,
           showTools,
           openSession: opts.openSession,

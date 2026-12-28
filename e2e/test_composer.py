@@ -219,3 +219,108 @@ def test_coller_une_image_puis_la_retirer(run_app):
     # #183 : l'image du message envoyé s'affiche aussitôt dans la conversation
     # (miniature : bouton nommé par son infobulle, le nom du fichier ; le compositeur est vidé à l'envoi)
     wait_until(lambda: not app.has('button', 'Retirer') and app.has('button', 'clipboard.png'), 5, 'image affichée')
+
+
+def cold(**extra) -> dict:
+    d = scenario('composer')
+    d.update(extra)
+    return d
+
+
+def test_projet_lent_a_ouvrir_listes_completees(run_app):
+    """Le serveur répond « 0 modèle, 0 agent » pendant qu'il ouvre le projet (#209)."""
+    _, app = run_app(cold(coldMs=700, coldSilent=True), '--session', 'ses_a')
+    # modèle de la session affiché tout de suite, jamais « (Aucun) »
+    app.find('toggle button', 'fake/fake-model')
+    time.sleep(2)
+    app.click('toggle button', 'fake/fake-model')
+    app.choose('fake/other-model')
+    app.find('toggle button', 'fake/other-model')
+
+
+def test_projet_tres_lent_liste_relue_sur_evenement(run_app):
+    # plus long que les relectures : l'événement du serveur complète la liste
+    _, app = run_app(cold(coldMs=6000), '--session', 'ses_a')
+    app.find('toggle button', 'fake/fake-model')
+    time.sleep(7)
+    app.click('toggle button', 'fake/fake-model')
+    app.choose('fake/other-model')
+    app.find('toggle button', 'fake/other-model')
+
+
+def test_modele_de_la_session_absent_de_la_liste_conserve(run_app):
+    d = scenario('composer')
+    next(s for s in d['sessions'] if s['id'] == 'ses_a')['model'] = {'id': 'retire', 'providerID': 'fake', 'variant': 'high'}
+    fake, app = run_app(d, '--session', 'ses_a')
+    app.find('toggle button', 'fake/retire')
+    app.find('toggle button', 'high')
+    time.sleep(1)
+    app.type_in_composer('Bonjour')
+    prompt_body(fake)
+    # rien n'est changé en silence
+    assert not fake.requests('POST', '/api/session/ses_a/model')
+
+
+def test_choix_de_l_utilisateur_garde_quand_la_liste_change(run_app):
+    fake, app = run_app(scenario('composer'), '--session', 'ses_a')
+    app.click('toggle button', 'fake/fake-model')
+    app.choose('fake/other-model')
+    before = len(fake.requests('GET', '/api/model'))
+    app.emit('model.updated', {})
+    wait_until(lambda: len(fake.requests('GET', '/api/model')) > before, 5, 'liste relue')
+    time.sleep(0.5)
+    app.find('toggle button', 'fake/other-model')
+
+
+def test_session_modifiee_ailleurs_suivie(run_app):
+    fake, app = run_app(scenario('composer'), '--session', 'ses_a')
+    app.find('toggle button', 'fake/fake-model')
+    fake.post('/api/session/ses_a/model', {'model': {'id': 'other-model', 'providerID': 'fake'}})
+    app.find('toggle button', 'fake/other-model')
+
+
+def test_modele_choisi_envoye_puis_change_ailleurs(run_app):
+    """Après un envoi, un changement fait dans la console est suivi, pas annulé par l'ancien choix."""
+    fake, app = run_app(scenario('composer'), '--session', 'ses_a')
+    app.click('toggle button', 'fake/fake-model')
+    app.choose('fake/other-model')
+    app.type_in_composer('Un')
+    prompt_body(fake)
+    app.text_visible('Réponse simulée : Un')
+    app.find('toggle button', 'fake/other-model')
+    fake.post('/api/session/ses_a/model', {'model': {'id': 'fake-model', 'providerID': 'fake'}})
+    app.find('toggle button', 'fake/fake-model')
+
+
+def test_choix_non_envoye_garde_quand_la_session_change_d_etat(run_app):
+    fake, app = run_app(scenario('composer'), '--session', 'ses_a')
+    app.click('toggle button', 'fake/fake-model')
+    app.choose('fake/other-model')
+    # l'agent travaille puis finit ; la session est renommée ; son agent change dans la console
+    app.emit('session.execution.started', {'sessionID': 'ses_a'})
+    time.sleep(0.6)
+    app.emit('session.execution.succeeded', {'sessionID': 'ses_a'})
+    time.sleep(0.6)
+    app.emit('session.renamed', {'sessionID': 'ses_a', 'title': 'Autre titre'})
+    fake.post('/api/session/ses_a/agent', {'agent': 'plan'})
+    app.find('toggle button', 'plan')
+    time.sleep(0.5)
+    app.find('toggle button', 'fake/other-model')
+
+
+def test_niveau_par_defaut_garde_apres_l_envoi(run_app):
+    """Agent configuré en « high » : « Par défaut » choisi pour la session n'est pas remplacé."""
+    d = scenario('composer')
+    d['agents'] = [{'id': 'build', 'name': 'build', 'mode': 'primary', 'hidden': False, 'permissions': [], 'request': {}, 'model': {'id': 'fake-model', 'providerID': 'fake', 'variant': 'high'}}]
+    next(s for s in d['sessions'] if s['id'] == 'ses_a')['model'] = {'id': 'fake-model', 'providerID': 'fake', 'variant': 'high'}
+    fake, app = run_app(d, '--session', 'ses_a')
+    app.find('toggle button', 'high')
+    time.sleep(1)
+    app.click('toggle button', 'high')
+    app.choose('Par défaut')
+    app.type_in_composer('Un')
+    prompt_body(fake)
+    app.text_visible('Réponse simulée : Un')
+    time.sleep(1)
+    app.find('toggle button', 'Par défaut')
+    assert not app.has('toggle button', 'high')

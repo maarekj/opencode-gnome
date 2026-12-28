@@ -31,6 +31,7 @@ export interface AsideOptions {
   /** agent, modèle et variante de la session principale (présélection) */
   initial: ComposerProps['initial'];
   loadChoices: ComposerProps['loadChoices'];
+  onChoicesChanged: ComposerProps['onChoicesChanged'];
   findFiles: ComposerProps['findFiles'];
   showTools: Accessor<boolean>;
   /** ouvre une session (« Garder comme session ») */
@@ -218,6 +219,8 @@ function buildAside(o: AsideOptions, shown: Accessor<boolean>, setShown: (v: boo
     busy,
     initial: o.initial,
     loadChoices: o.loadChoices,
+    // agent et modèle choisis ici gardés, même si ceux de la session d'origine changent
+    onChoicesChanged: (fn) => o.onChoicesChanged(() => fn(false)),
     send: (text, choice, payload) => send((id) => client.prompt(id, o.dir(), text, { ...payload, ...choice })),
     loadCommands: () => client.cachedCommands(o.dir()),
     runCommand: (name, args, choice, payload) => send((id) => client.command(id, o.dir(), name, args, { ...payload, ...choice })),
