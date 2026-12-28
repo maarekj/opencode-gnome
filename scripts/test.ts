@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { build } from 'esbuild';
+import { testEnv } from './testenv.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
 const ENV = ['GDK_BACKEND=x11', 'GSK_RENDERER=cairo', 'GTK_A11Y=none', 'OPENCODE_GNOME_SANDBOX=1'];
@@ -23,7 +24,7 @@ const specs =
         .filter((f) => f.endsWith('.spec.ts'))
         .map((f) => path.join(root, 'specs', f));
 await build({ entryPoints: specs, outdir: specsOut, bundle: true, format: 'esm', target: 'es2022', external: ['gi://*', 'system', 'cairo'], logLevel: 'warning' });
-const jasmine = spawnSync('xvfb-run', ['-a', 'env', ...ENV, 'jasmine', '--module', '--no-config', specsOut], { stdio: 'inherit' });
+const jasmine = spawnSync('xvfb-run', ['-a', 'env', ...ENV, 'jasmine', '--module', '--no-config', specsOut], { stdio: 'inherit', env: testEnv() });
 if (jasmine.status !== 0) {
   console.log('ÉCHEC specs jasmine');
   process.exit(1);
@@ -39,7 +40,7 @@ await Promise.all(
 );
 let failed = 0;
 for (const t of tests) {
-  const res = spawnSync('xvfb-run', ['-a', 'env', ...ENV, 'timeout', '10', 'gjs', '-m', file(t)], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const res = spawnSync('xvfb-run', ['-a', 'env', ...ENV, 'timeout', '10', 'gjs', '-m', file(t)], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: testEnv() });
   const output = `${res.stdout}${res.stderr}`;
   const warnings = output.split('\n').filter((l) => /Gtk-(WARNING|CRITICAL)/u.test(l));
   const ok = res.status === 0 && output.includes('TEST OK') && warnings.length === 0;

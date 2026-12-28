@@ -464,10 +464,6 @@ def test_dossier_sans_devenv_en_marche(run_app, tmp_path):
 # ---------------------------------------------------------------- layout zellij (#155)
 
 
-def dump_layout(tid: str) -> str:
-    return subprocess.run(['zellij', '-s', tid, 'action', 'dump-layout'], capture_output=True, text=True, timeout=10).stdout
-
-
 @needs_zellij
 def test_layout_zellij_sans_barre_par_defaut_et_par_terminal(run_app):
     settings = {'terminals': {DIR: [
@@ -475,6 +471,10 @@ def test_layout_zellij_sans_barre_par_defaut_et_par_terminal(run_app):
         {'id': 'og-e2e-compact', 'name': 'beta', 'command': 'sleep 600', 'layout': 'compact'},
     ]}}
     _, app = project(run_app, settings=settings)
+
+    def dump_layout(tid: str) -> str:
+        return app.zellij('-s', tid, 'action', 'dump-layout')
+
     app.menu(app.find('button', contains='beta'), 'Démarrer en arrière-plan')
     app.find(None, 'Arrêter', timeout=20)
     app.menu(app.find('button', contains='alpha'), 'Démarrer en arrière-plan')
@@ -482,8 +482,6 @@ def test_layout_zellij_sans_barre_par_defaut_et_par_terminal(run_app):
     # préférence par défaut : aucune barre ; surcharge du terminal : compact
     assert 'plugin' not in dump_layout('og-e2e-bare').split('swap_tiled_layout')[0]
     assert 'compact-bar' in dump_layout('og-e2e-compact')
-    for tid in ('og-e2e-bare', 'og-e2e-compact'):
-        subprocess.run(['zellij', 'delete-session', '--force', tid], capture_output=True, timeout=10)
 
 
 def test_choisir_le_layout_d_un_terminal(run_app):

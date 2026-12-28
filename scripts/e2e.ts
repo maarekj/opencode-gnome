@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildApp, buildCli } from './build.ts';
+import { testEnv } from './testenv.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
 await buildApp();
@@ -31,6 +32,39 @@ const script = [
 // dossier d'exécution privé, posé avant le bus D-Bus : aucun service qu'il active (gvfs, dconf…)
 // ne touche /run/user de l'utilisateur
 const runtime = fs.mkdtempSync(path.join(os.tmpdir(), 'og-e2e-run-'));
-const res = spawnSync('xvfb-run', ['-a', '-s', '-screen 0 1280x800x24', 'dbus-run-session', '--', 'bash', '-c', script], { stdio: 'inherit', cwd: root, env: { ...process.env, XDG_RUNTIME_DIR: runtime, GIO_USE_VFS: 'local', GSETTINGS_BACKEND: 'memory' } });
+
+/** Processus lancés pendant la suite : leur dossier d'exécution est le sien (variable héritée). */
+function leftovers(): number[] {
+  return fs.readdirSync('/proc').flatMap((pid) => {
+    if (!/^\d+$/u.test(pid) || Number(pid) === process.pid) return [];
+    try {
+      return fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').includes(`XDG_RUNTIME_DIR=${runtime}`) ? [Number(pid)] : [];
+    } catch {
+      // processus terminé, ou d'un autre utilisateur
+      return [];
+    }
+  });
+}
+
+/** Arrête ce qui survit à la suite : sessions zellij et leurs commandes, même après un échec (#208). */
+function stopLeftovers(): void {
+  for (const signal of ['SIGTERM', 'SIGKILL'] as const) {
+    for (const pid of leftovers()) {
+      try {
+        process.kill(pid, signal);
+      } catch {
+        // terminé entre-temps
+      }
+    }
+    for (let i = 0; i < 20 && leftovers().length > 0; i += 1) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  }
+}
+
+// Ctrl+C : pytest s'arrête, le nettoyage se fait quand même
+process.on('SIGINT', () => {
+  // rien : évite seulement l'arrêt immédiat de ce script
+});
+const res = spawnSync('xvfb-run', ['-a', '-s', '-screen 0 1280x800x24', 'dbus-run-session', '--', 'bash', '-c', script], { stdio: 'inherit', cwd: root, env: { ...testEnv(), XDG_RUNTIME_DIR: runtime, GIO_USE_VFS: 'local', GSETTINGS_BACKEND: 'memory' } });
+stopLeftovers();
 fs.rmSync(runtime, { recursive: true, force: true });
 process.exit(res.status ?? 1);

@@ -147,6 +147,11 @@ class App:
         for path, content in targets:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(content))
+        # zellij (cache neuf) : pas de panneau « Release Notes » ni d'astuces dans les terminaux du test
+        zellij = fake.dir / 'config' / 'zellij' / 'config.kdl'
+        if not zellij.exists():
+            zellij.parent.mkdir(parents=True, exist_ok=True)
+            zellij.write_text('show_release_notes false\nshow_startup_tips false\n')
         self.config_dir = fake.dir / 'config' / 'opencode-gnome'
         if settings is not None:
             self.config_dir.mkdir(parents=True, exist_ok=True)
@@ -417,6 +422,10 @@ class App:
     def clipboard(self) -> str:
         """Contenu du presse-papier (écran virtuel)."""
         return subprocess.run(['xclip', '-o', '-selection', 'clipboard'], capture_output=True, text=True, timeout=5).stdout
+
+    def zellij(self, *args: str) -> str:
+        """Commande zellij dans l'environnement de l'application (sessions retrouvées par son cache : #208)."""
+        return subprocess.run(['zellij', *args], capture_output=True, text=True, timeout=10, env=self.env).stdout
 
     def emit(self, type_: str, data: dict, directory: str | None = None) -> None:
         """Événement OpenCode 2 envoyé par le faux opencode : `{ type, data, location? }`."""

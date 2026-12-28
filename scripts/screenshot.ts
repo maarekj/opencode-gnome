@@ -7,6 +7,7 @@
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { buildApp } from './build.ts';
+import { screenshotEnv } from './testenv.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
 const sep = process.argv.indexOf('--');
@@ -40,5 +41,5 @@ const script = [
   'kill $app 2>/dev/null || true',
   `wait`,
 ].join('\n');
-execFileSync('xvfb-run', ['-a', '-s', `-screen 0 ${w}x${h}x24`, 'bash', '-c', script], { stdio: 'inherit' });
+execFileSync('xvfb-run', ['-a', '-s', `-screen 0 ${w}x${h}x24`, 'bash', '-c', script], { stdio: 'inherit', env: screenshotEnv() });
 console.log(out);
