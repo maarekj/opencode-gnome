@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -444,8 +445,35 @@ def scenario(name: str) -> dict:
     return json.loads((SCENARIOS / f'{name}.json').read_text())
 
 
+_FAILED = pytest.StashKey[bool]()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    report = yield
+    if report.failed:
+        item.stash[_FAILED] = True
+    return report
+
+
+@pytest.fixture(autouse=True)
+def temp_dir(request, tmp_path_factory):
+    """Dossier temporaire du test, où `tempfile` crée tous les autres (#210) : supprimé si le test
+    réussit, gardé sinon avec le nom du test (`test.txt`). scripts/e2e.ts supprime ou garde l'ensemble."""
+    # base de `tmp_path` (commune aux tests) fixée avant de changer le dossier de `tempfile`
+    tmp_path_factory.getbasetemp()
+    path = Path(tempfile.mkdtemp(prefix='t-'))
+    (path / 'test.txt').write_text(f'{request.node.nodeid}\n')
+    previous, tempfile.tempdir = tempfile.tempdir, str(path)
+    yield path
+    tempfile.tempdir = previous
+    if not request.node.stash.get(_FAILED, False):
+        # un processus en train de s'arrêter peut encore y écrire : le reste part à la fin de la suite
+        shutil.rmtree(path, ignore_errors=True)
+
+
 @pytest.fixture
-def run_app(request):
+def run_app(request, temp_dir):
     """`run_app(scenario, *args)` : démarre un faux opencode et l'application ; tout est arrêté après le test."""
     started: list = []
 

@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { buildApp, buildCli } from './build.ts';
 import { testEnv } from './testenv.ts';
+import { createRunDir, removeDir, surviveInterrupt } from './testtmp.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
 await buildApp();
@@ -29,9 +30,13 @@ const script = [
   'kill $(jobs -p) 2>/dev/null; wait 2>/dev/null',
   'exit $code',
 ].join('\n');
+surviveInterrupt();
+// dossier du lancement, TMPDIR de pytest (#210)
+const runDir = createRunDir('og-e2e-');
 // dossier d'exécution privé, posé avant le bus D-Bus : aucun service qu'il active (gvfs, dconf…)
 // ne touche /run/user de l'utilisateur
-const runtime = fs.mkdtempSync(path.join(os.tmpdir(), 'og-e2e-run-'));
+const runtime = path.join(runDir, 'run');
+fs.mkdirSync(runtime, { mode: 0o700 });
 
 /** Processus lancés pendant la suite : leur dossier d'exécution est le sien (variable héritée). */
 function leftovers(): number[] {
@@ -60,11 +65,15 @@ function stopLeftovers(): void {
   }
 }
 
-// Ctrl+C : pytest s'arrête, le nettoyage se fait quand même
-process.on('SIGINT', () => {
-  // rien : évite seulement l'arrêt immédiat de ce script
-});
-const res = spawnSync('xvfb-run', ['-a', '-s', '-screen 0 1280x800x24', 'dbus-run-session', '--', 'bash', '-c', script], { stdio: 'inherit', cwd: root, env: { ...testEnv(), XDG_RUNTIME_DIR: runtime, GIO_USE_VFS: 'local', GSETTINGS_BACKEND: 'memory' } });
+const res = spawnSync('xvfb-run', ['-a', '-s', '-screen 0 1280x800x24', 'dbus-run-session', '--', 'bash', '-c', script], { stdio: 'inherit', cwd: root, env: { ...testEnv(), XDG_RUNTIME_DIR: runtime, TMPDIR: runDir, GIO_USE_VFS: 'local', GSETTINGS_BACKEND: 'memory' } });
 stopLeftovers();
-fs.rmSync(runtime, { recursive: true, force: true });
+removeDir(runtime);
+// tests en échec (code 1 de pytest ; interruption : 2) : leurs dossiers (app.log, réglages) sont
+// gardés à la place de ceux du précédent lancement en échec de ce dépôt
+const kept = path.join(os.tmpdir(), `og-e2e-echec-${path.basename(root)}`);
+if (res.status === 1 && fs.readdirSync(runDir).length > 0) {
+  removeDir(kept);
+  fs.renameSync(runDir, kept);
+  console.log(`Dossiers des tests en échec (app.log, test.txt) : ${kept}`);
+} else removeDir(runDir);
 process.exit(res.status ?? 1);
